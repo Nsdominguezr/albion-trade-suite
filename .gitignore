@@ -221,3 +221,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Albion Trade Suite local runtime data & SQLite cache
+data/
+*.db
+*.sqlite
+*.sqlite3
+static/icons/
+.vscode/
