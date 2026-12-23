@@ -158,15 +158,23 @@ albion-trade-suite/
 │   └── main.py           # Punto de entrada FastAPI, ciclo lifespan y definición de rutas REST
 ├── static/
 │   ├── index.html        # Interfaz web responsive (Glassmorphism + Neuromorfismo sobrio)
-│   └── app.js            # Lógica reactiva del cliente, gráficas Canvas y mapa SVG interactivo
+│   ├── app.js            # Lógica reactiva del cliente, gráficas Canvas y mapa SVG interactivo
+│   ├── manifest.json     # Manifiesto PWA para instalar como app en PC y móvil
+│   ├── sw.js             # Service Worker mínimo para shell PWA
+│   └── icon.svg          # Ícono vectorial de la aplicación
 ├── tests/
 │   ├── __init__.py
 │   └── test_suite.py     # Pruebas unitarias y de integración (TestClient + SQLite aislado)
 ├── data/                 # (Generado en ejecución, ignorado en Git) albion_local.db y metadatos
+├── desktop.py            # Lanzador de ventana nativa de escritorio (PyWebView)
+├── start.sh              # Script de inicio en 1 clic (Linux / macOS / Termux Android)
+├── start.bat             # Script de inicio en 1 clic (Windows)
 ├── .gitignore            # Excluye .venv/, data/, *.db, __pycache__/ y cachés locales
 ├── LICENSE               # Licencia MIT del código fuente
-├── requirements.txt      # Dependencias mínimas (FastAPI, Uvicorn, HTTPX, Pytest)
-└── README.md             # Documentación técnica y guía de usuario
+├── requirements.txt      # Dependencias base (FastAPI, Uvicorn, HTTPX, QRCode, Pytest)
+├── requirements-desktop.txt # Dependencias opcionales para ventana nativa / compilación
+├── README.md             # Documentación en español
+└── README.en.md          # Documentación en inglés
 ```
 
 ---
@@ -194,6 +202,7 @@ Una vez levantado el servidor, FastAPI expone documentación interactiva Swagger
 | Método | Ruta | Descripción |
 | :--- | :--- | :--- |
 | `GET` | `/api/health` | Estado del servidor, región por defecto (`west`) y cantidad de ítems indexados. |
+| `GET` | `/api/network-info` | Detecta la IP LAN local y genera el código QR SVG para abrir la app desde el celular por Wi-Fi. |
 | `POST` | `/api/catalog/sync` | Fuerza la descarga y reindexado bilingüe desde `ao-bin-dumps`. |
 | `GET` | `/api/search?q={texto}&limit=20` | Busca familias de objetos en `ES-ES` y `EN-US`. |
 | `GET` | `/api/item/{family_key}` | Parámetros `tier`, `enchant`, `quality` (`1..5`), `server` (`west`/`europe`/`east`). |

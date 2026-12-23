@@ -146,14 +146,21 @@ albion-trade-suite/
 │   └── main.py           # FastAPI entry point, lifespan startup & REST endpoints
 ├── static/
 │   ├── index.html        # Responsive web UI (Sober Glassmorphism + Neumorphism)
-│   └── app.js            # Client logic, Canvas charts & interactive SVG map
+│   ├── app.js            # Client logic, Canvas charts & interactive SVG map
+│   ├── manifest.json     # PWA manifest for desktop & mobile installation
+│   ├── sw.js             # Minimal Service Worker for PWA shell
+│   └── icon.svg          # App vector icon
 ├── tests/
 │   ├── __init__.py
 │   └── test_suite.py     # Unit & integration tests (TestClient + isolated SQLite)
 ├── data/                 # (Runtime generated, gitignored) albion_local.db & metadata
+├── desktop.py            # Native desktop window launcher (PyWebView)
+├── start.sh              # One-click launch script (Linux / macOS / Android Termux)
+├── start.bat             # One-click launch script (Windows)
 ├── .gitignore            # Excludes .venv/, data/, *.db, __pycache__/ & local caches
 ├── LICENSE               # MIT License for source code
-├── requirements.txt      # Minimal dependencies (FastAPI, Uvicorn, HTTPX, Pytest)
+├── requirements.txt      # Core dependencies (FastAPI, Uvicorn, HTTPX, QRCode, Pytest)
+├── requirements-desktop.txt # Optional dependencies for native window / binary builds
 ├── README.md             # Spanish documentation
 └── README.en.md          # English documentation
 ```
@@ -183,6 +190,7 @@ Interactive Swagger docs are available at **`http://127.0.0.1:8000/docs`** while
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
 | `GET` | `/api/health` | Server health, default server (`west`), and indexed catalog item count. |
+| `GET` | `/api/network-info` | Detects local LAN IP and generates SVG QR code for Wi-Fi mobile access. |
 | `POST` | `/api/catalog/sync` | Forces re-download and bilingual indexing from `ao-bin-dumps`. |
 | `GET` | `/api/search?q={text}&limit=20` | Searches item families across `ES-ES` and `EN-US`. |
 | `GET` | `/api/item/{family_key}` | Params: `tier`, `enchant`, `quality` (`1..5`), `server` (`west`/`europe`/`east`). |
