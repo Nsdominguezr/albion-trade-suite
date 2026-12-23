@@ -186,3 +186,135 @@ def test_fastapi_endpoints(isolated_db, monkeypatch: pytest.MonkeyPatch):
         assert r_sw.status_code == 200
 
 
+def test_dynamic_crafting_recipes_extraction_and_math(isolated_db, monkeypatch: pytest.MonkeyPatch):
+    """Valida extracción desde items.json (encantados, artefactos no retornables, múltiplos) y API."""
+    import json
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    db.upsert_items_bulk([
+        ("T4_PLANKS", "PLANKS", 4, 0, "Tablones T4", "T4 Planks", "Recursos y Refinados", "", ""),
+        ("T4_PLANKS_LEVEL2@2", "PLANKS", 4, 2, "Tablones T4.2", "T4.2 Planks", "Recursos y Refinados", "", ""),
+        ("T4_ARTEFACT_2H_LONGBOW_UNDEAD", "ARTEFACT_2H_LONGBOW_UNDEAD", 4, 0, "Artefacto Arco", "Bow Artefact", "Otros", "", ""),
+        ("T4_2H_LONGBOW_UNDEAD", "2H_LONGBOW_UNDEAD", 4, 0, "Arco Susurrante T4", "Whispering Bow", "Armas y Secundarias", "", ""),
+        ("T4_2H_LONGBOW_UNDEAD@2", "2H_LONGBOW_UNDEAD", 4, 2, "Arco Susurrante T4.2", "Whispering Bow", "Armas y Secundarias", "", ""),
+        ("T6_FOXGLOVE", "FOXGLOVE", 6, 0, "Dedalera T6", "Foxglove", "Recursos y Refinados", "", ""),
+    ])
+
+    sample_dump = {
+        "items": {
+            "simpleitem": [
+                {"@uniquename": "T4_PLANKS", "@itemvalue": "16"},
+                {"@uniquename": "T4_PLANKS_LEVEL2", "@enchantmentlevel": "2", "@itemvalue": "64"},
+                {"@uniquename": "T4_ARTEFACT_2H_LONGBOW_UNDEAD", "@itemvalue": "100"},
+                {"@uniquename": "T6_FOXGLOVE", "@itemvalue": "40"},
+            ],
+            "weapon": [
+                {
+                    "@uniquename": "T4_2H_LONGBOW_UNDEAD",
+                    "@weight": "6.8",
+                    "craftingrequirements": {
+                        "@craftingfocus": "1715",
+                        "craftresource": [
+                            {"@uniquename": "T4_PLANKS", "@count": "32"},
+                            {"@uniquename": "T4_ARTEFACT_2H_LONGBOW_UNDEAD", "@count": "1", "@maxreturnamount": "0"},
+                        ],
+                    },
+                    "enchantments": {
+                        "enchantment": [
+                            {
+                                "@enchantmentlevel": "2",
+                                "craftingrequirements": {
+                                    "@craftingfocus": "4500",
+                                    "craftresource": [
+                                        {"@uniquename": "T4_PLANKS_LEVEL2", "@enchantmentlevel": "2", "@count": "32"},
+                                        {"@uniquename": "T4_ARTEFACT_2H_LONGBOW_UNDEAD", "@count": "1", "@maxreturnamount": "0"},
+                                    ],
+                                },
+                            }
+                        ]
+                    },
+                }
+            ],
+            "consumableitem": [
+                {
+                    "@uniquename": "T6_POTION_HEAL",
+                    "@weight": "0.87",
+                    "craftingrequirements": {
+                        "@amountcrafted": "5",
+                        "@craftingfocus": "768",
+                        "craftresource": [{"@uniquename": "T6_FOXGLOVE", "@count": "72"}],
+                    },
+                }
+            ],
+        }
+    }
+
+    rows = clients.extract_crafting_recipes_from_dump(sample_dump, catalog_ids=db.get_all_catalog_ids())
+    db.upsert_recipes_bulk(rows)
+    assert db.count_crafting_recipes() == 3
+
+    bow_e2 = db.get_recipe_by_output_id("T4_2H_LONGBOW_UNDEAD@2")
+    assert bow_e2 is not None
+    assert bow_e2["ingredients"][0]["item_id"] == "T4_PLANKS_LEVEL2@2"
+    assert bow_e2["ingredients"][0]["returnable"] is True
+    assert bow_e2["ingredients"][1]["returnable"] is False
+
+    async def fake_prices(_server, _ids, **_kwargs):
+        return [
+            {"item_id": "T4_PLANKS_LEVEL2@2", "city": "Lymhurst", "quality": 1, "sell_price_min": 1000, "buy_price_max": 0},
+            {"item_id": "T4_ARTEFACT_2H_LONGBOW_UNDEAD", "city": "Caerleon", "quality": 1, "sell_price_min": 50000, "buy_price_max": 0},
+            {"item_id": "T4_2H_LONGBOW_UNDEAD@2", "city": "Black Market", "quality": 1, "sell_price_min": 0, "buy_price_max": 95000},
+            {"item_id": "T6_FOXGLOVE", "city": "Bridgewatch", "quality": 1, "sell_price_min": 100, "buy_price_max": 0},
+            {"item_id": "T6_POTION_HEAL", "city": "Caerleon", "quality": 1, "sell_price_min": 3000, "buy_price_max": 0},
+        ]
+
+    async def noop_catalog(force: bool = False):
+        return {"status": "cached", "count": db.count_catalog_items()}
+
+    monkeypatch.setattr(clients, "fetch_aodp_prices", fake_prices)
+    monkeypatch.setattr(clients, "ensure_catalog_loaded", noop_catalog)
+
+    res_bow = asyncio.run(
+        services.calculate_crafting(
+            output_id="T4_2H_LONGBOW_UNDEAD@2",
+            server="west",
+            premium=True,
+            rrr_pct=50.0,
+            qty=2,
+            station_fee_per_100=0,
+            use_journals=False,
+        )
+    )
+    # 2 * (32*1000) = 64000 retornable -> 32000 con 50% RRR; artefacto 2*50000 = 100000 NO retornable
+    assert res_bow["summary"]["effective_material_cost"] == 132000
+    assert res_bow["summary"]["produced_qty"] == 2
+
+    res_pot = asyncio.run(
+        services.calculate_crafting(
+            output_id="T6_POTION_HEAL",
+            server="west",
+            premium=True,
+            rrr_pct=0.0,
+            qty=4,
+            station_fee_per_100=0,
+            use_journals=False,
+        )
+    )
+    assert res_pot["summary"]["produced_qty"] == 20
+
+    with TestClient(app) as client:
+        sr = client.get("/api/crafting/search", params={"q": "Susurrante"})
+        assert sr.status_code == 200
+        assert any(r["family_key"] == "2H_LONGBOW_UNDEAD" for r in sr.json()["results"])
+
+        vr = client.get("/api/crafting/variants/2H_LONGBOW_UNDEAD")
+        assert vr.status_code == 200
+        assert vr.json()["enchants"] == [0, 2]
+
+        cr = client.post("/api/crafting/calculate", json={"output_id": "T4_2H_LONGBOW_UNDEAD@2", "qty": 1, "rrr_pct": 36.7})
+        assert cr.status_code == 200
+        assert cr.json()["recipe"]["output_id"] == "T4_2H_LONGBOW_UNDEAD@2"
+
+
+

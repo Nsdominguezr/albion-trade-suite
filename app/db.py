@@ -108,6 +108,20 @@ def init_db() -> None:
                 key   TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS crafting_recipes (
+                output_id        TEXT PRIMARY KEY,
+                family_key       TEXT NOT NULL,
+                tier             INTEGER NOT NULL,
+                enchant          INTEGER NOT NULL,
+                amount_crafted   INTEGER NOT NULL DEFAULT 1,
+                focus_cost       INTEGER NOT NULL DEFAULT 0,
+                crafting_cat     TEXT DEFAULT '',
+                weight           REAL NOT NULL DEFAULT 1.0,
+                item_value       INTEGER NOT NULL DEFAULT 0,
+                ingredients_json TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_recipes_family ON crafting_recipes(family_key);
             """
         )
 
@@ -360,3 +374,142 @@ def get_meta(key: str) -> str | None:
     with get_conn() as conn:
         row = conn.execute("SELECT value FROM metadata_kv WHERE key = ?", (key,)).fetchone()
     return str(row["value"]) if row else None
+
+
+def count_crafting_recipes() -> int:
+    """Devuelve cuántas recetas de crafteo/refinado están indexadas en SQLite."""
+    with get_conn() as conn:
+        row = conn.execute("SELECT COUNT(*) AS cnt FROM crafting_recipes").fetchone()
+        return int(row["cnt"]) if row else 0
+
+
+def upsert_recipes_bulk(rows: list[tuple[str, str, int, int, int, int, str, float, int, str]]) -> None:
+    """Inserta o actualiza masivamente recetas oficiales de crafteo y refinado."""
+    if not rows:
+        return
+    with get_conn() as conn:
+        conn.executemany(
+            """
+            INSERT OR REPLACE INTO crafting_recipes
+            (output_id, family_key, tier, enchant, amount_crafted, focus_cost, crafting_cat, weight, item_value, ingredients_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+
+
+def search_craftable_families(query: str, limit: int = 25) -> list[dict[str, Any]]:
+    """Busca familias de objetos crafteables/refinables en español o inglés."""
+    q = f"%{query.strip()}%"
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                r.family_key AS family_key,
+                GROUP_CONCAT(DISTINCT r.tier) AS tiers_csv,
+                GROUP_CONCAT(DISTINCT r.enchant) AS enchants_csv,
+                MAX(CASE WHEN r.enchant = 0 THEN c.name_es ELSE '' END) AS sample_es,
+                MAX(CASE WHEN r.enchant = 0 THEN c.name_en ELSE '' END) AS sample_en,
+                MAX(c.name_es) AS any_es,
+                MAX(c.name_en) AS any_en,
+                MAX(c.category) AS category,
+                MIN(CASE WHEN r.enchant = 0 THEN r.output_id ELSE NULL END) AS sample_id,
+                MIN(r.output_id) AS fallback_id
+            FROM crafting_recipes r
+            JOIN items_catalog c ON c.unique_name = r.output_id
+            WHERE c.name_es LIKE ? COLLATE NOCASE
+               OR c.name_en LIKE ? COLLATE NOCASE
+               OR r.output_id LIKE ? COLLATE NOCASE
+            GROUP BY r.family_key
+            ORDER BY
+                CASE WHEN MIN(c.name_es) LIKE ? COLLATE NOCASE OR MIN(c.name_en) LIKE ? COLLATE NOCASE THEN 0 ELSE 1 END,
+                LENGTH(COALESCE(NULLIF(MAX(CASE WHEN r.enchant = 0 THEN c.name_es ELSE '' END), ''), MAX(c.name_es))) ASC
+            LIMIT ?
+            """,
+            (q, q, q, f"{query.strip()}%", f"{query.strip()}%", limit),
+        ).fetchall()
+
+    results: list[dict[str, Any]] = []
+    for r in rows:
+        tiers = sorted({int(t) for t in (r["tiers_csv"] or "").split(",") if t.isdigit() and int(t) > 0})
+        enchants = sorted({int(e) for e in (r["enchants_csv"] or "").split(",") if e.isdigit()})
+        results.append(
+            {
+                "family_key": r["family_key"],
+                "name_es": r["sample_es"] or r["any_es"],
+                "name_en": r["sample_en"] or r["any_en"],
+                "category": r["category"],
+                "tiers": tiers,
+                "enchants": enchants,
+                "icon_id": r["sample_id"] or r["fallback_id"],
+            }
+        )
+    return results
+
+
+def get_recipe_variants(family_key: str) -> list[dict[str, Any]]:
+    """Obtiene todas las variantes crafteables (tier/encantamiento) de una familia."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                r.output_id, r.family_key, r.tier, r.enchant, r.amount_crafted,
+                r.focus_cost, r.crafting_cat, r.weight, r.item_value, r.ingredients_json,
+                c.name_es, c.name_en, c.category
+            FROM crafting_recipes r
+            LEFT JOIN items_catalog c ON c.unique_name = r.output_id
+            WHERE r.family_key = ?
+            ORDER BY r.tier ASC, r.enchant ASC
+            """,
+            (family_key,),
+        ).fetchall()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        d = dict(row)
+        d["ingredients"] = json.loads(d.pop("ingredients_json", "[]"))
+        out.append(d)
+    return out
+
+
+def get_recipe_by_output_id(output_id: str) -> dict[str, Any] | None:
+    """Obtiene la receta exacta por UniqueName de salida."""
+    with get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT
+                r.output_id, r.family_key, r.tier, r.enchant, r.amount_crafted,
+                r.focus_cost, r.crafting_cat, r.weight, r.item_value, r.ingredients_json,
+                c.name_es, c.name_en, c.category
+            FROM crafting_recipes r
+            LEFT JOIN items_catalog c ON c.unique_name = r.output_id
+            WHERE r.output_id = ?
+            """,
+            (output_id,),
+        ).fetchone()
+    if not row:
+        return None
+    d = dict(row)
+    d["ingredients"] = json.loads(d.pop("ingredients_json", "[]"))
+    return d
+
+
+def get_items_names_map(item_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """Devuelve un mapa unique_name -> metadatos básicos para varios objetos en un solo query."""
+    clean = list(dict.fromkeys([i.strip() for i in item_ids if i and i.strip()]))
+    if not clean:
+        return {}
+    placeholders = ",".join("?" for _ in clean)
+    with get_conn() as conn:
+        rows = conn.execute(
+            f"SELECT unique_name, name_es, name_en, category, tier, enchant FROM items_catalog WHERE unique_name IN ({placeholders})",
+            clean,
+        ).fetchall()
+    return {r["unique_name"]: dict(r) for r in rows}
+
+
+def get_all_catalog_ids() -> set[str]:
+    """Devuelve todos los unique_name presentes en items_catalog."""
+    with get_conn() as conn:
+        rows = conn.execute("SELECT unique_name FROM items_catalog").fetchall()
+    return {r["unique_name"] for r in rows}
+

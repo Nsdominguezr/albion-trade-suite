@@ -402,8 +402,41 @@
 
       <div id="craft-gear-view" class="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5">
         <div class="lg:col-span-4 glass-panel rounded-2xl p-4 sm:p-5 space-y-4">
-          <h2 class="text-sm font-semibold">Recetas</h2>
-          <div id="recipeCards" class="space-y-2.5"></div>
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="text-sm font-semibold">Recetas de Albion</h2>
+            <span id="craftTotalBadge" class="text-[11px] font-mono text-brass">Cargando...</span>
+          </div>
+
+          <div class="relative">
+            <input id="craftSearchInput" type="search" autocomplete="off"
+              placeholder="Buscar CUALQUIER objeto (espada, capa, poción, lingote...)"
+              class="w-full px-3.5 py-2.5 rounded-xl bg-[#141a23] border border-[#263040] text-xs placeholder:text-[#7c8798] focus:outline-none focus:border-[#c9a66b]" />
+            <div id="craftSearchDropdown" class="hidden absolute left-0 right-0 mt-1.5 glass-popover rounded-xl p-1.5 z-40 max-h-72 overflow-y-auto space-y-1"></div>
+          </div>
+
+          <div id="craftVariantBox" class="hidden neo-well rounded-xl p-3 space-y-2.5 text-xs">
+            <div class="flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <div id="craftFamilyTitle" class="font-semibold text-white truncate">—</div>
+                <div id="craftFamilyCat" class="text-[10px] text-muted">—</div>
+              </div>
+              <span id="craftOutIdTag" class="font-mono text-[10px] text-brass shrink-0">—</span>
+            </div>
+            <div>
+              <div class="text-[10px] uppercase tracking-wider text-muted mb-1">Tier</div>
+              <div id="craftTierPills" class="flex flex-wrap gap-1"></div>
+            </div>
+            <div>
+              <div class="text-[10px] uppercase tracking-wider text-muted mb-1">Encantamiento</div>
+              <div id="craftEnchantPills" class="flex flex-wrap gap-1"></div>
+            </div>
+          </div>
+
+          <div class="space-y-1.5">
+            <div class="text-[10px] uppercase tracking-wider text-muted">Atajos populares</div>
+            <div id="recipeCards" class="space-y-2"></div>
+          </div>
+
           <div class="neo-well rounded-xl p-3.5 space-y-3 text-xs">
             <div class="flex items-center justify-between">
               <span class="text-muted">Devolución (RRR %)</span>
@@ -421,7 +454,7 @@
             </label>
             <div class="grid grid-cols-2 gap-2.5">
               <div>
-                <label class="block text-[11px] text-muted mb-1">Lote (uds)</label>
+                <label class="block text-[11px] text-muted mb-1">Lote (crafteos)</label>
                 <input id="craftQty" type="number" min="1" max="5000" value="40" class="w-full px-2.5 py-1.5 rounded-lg bg-[#141a23] border border-[#263040] tabular-nums" />
               </div>
               <div>
@@ -436,7 +469,7 @@
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 class="text-sm font-semibold">Pipeline de Producción, Foco &amp; Diarios</h2>
-              <p class="text-xs text-muted">Cálculo en vivo con AODP</p>
+              <p class="text-xs text-muted">Cálculo en vivo con AODP · Artefactos y monturas base excluidos del RRR</p>
             </div>
             <span id="craftProfitBadge" class="px-3 py-1 rounded-full text-xs font-bold tabular-nums border">—</span>
           </div>

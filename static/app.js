@@ -29,6 +29,11 @@ const state = {
   arbSelectedId: null,
   craftMode: "gear",
   recipeKey: "bag_t4",
+  craftOutputId: null,
+  craftFamilyData: null,
+  craftTier: 4,
+  craftEnchant: 0,
+  craftTotalIndexed: 0,
   mountKey: "swiftclaw_t5",
   mountFlow: "full",
   goldPrice: 0,
@@ -421,18 +426,32 @@ async function loadCraftingAndMounts() {
   try {
     if (state.craftMode === "gear") {
       if (!state.craftRecipes) {
-        state.craftRecipes = (await apiGet("/api/crafting/recipes")).recipes;
+        const meta = await apiGet("/api/crafting/recipes");
+        state.craftRecipes = meta.recipes;
+        state.craftTotalIndexed = meta.total_indexed || 0;
       }
+      const totalBadge = document.getElementById("craftTotalBadge");
+      if (totalBadge) {
+        totalBadge.textContent = state.craftTotalIndexed > 0
+          ? `${fmt(state.craftTotalIndexed)} recetas`
+          : `${state.craftRecipes.length} atajos`;
+      }
+
       document.getElementById("recipeCards").innerHTML = state.craftRecipes.map((r) => `
-        <button type="button" data-recipe="${r.key}" class="w-full text-left p-2.5 rounded-xl transition flex items-center gap-3 ${r.key === state.recipeKey ? "neo-pill border-[#c9a66b]/45" : "glass-subtle"}">
+        <button type="button" data-recipe="${r.key}" class="w-full text-left p-2.5 rounded-xl transition flex items-center gap-3 ${!state.craftOutputId && r.key === state.recipeKey ? "neo-pill border-[#c9a66b]/45" : "glass-subtle"}">
           <span class="text-xs font-semibold flex-1">${r.name}</span>
           <span class="text-[11px] font-mono text-muted">${r.target_city}</span>
         </button>
       `).join("");
       document.querySelectorAll("button[data-recipe]").forEach((b) => b.addEventListener("click", () => {
+        state.craftOutputId = null;
+        state.craftFamilyData = null;
+        document.getElementById("craftVariantBox").classList.add("hidden");
         state.recipeKey = b.dataset.recipe;
         loadCraftingAndMounts();
       }));
+
+      renderCraftVariantControls();
 
       const rrrPct = Number(document.getElementById("craftRrr").value);
       document.getElementById("rrrLabel").textContent = `${rrrPct}%`;
@@ -440,6 +459,7 @@ async function loadCraftingAndMounts() {
 
       const calc = await apiPost("/api/crafting/calculate", {
         recipe_key: state.recipeKey,
+        output_id: state.craftOutputId,
         server: state.server,
         premium: state.premium,
         rrr_pct: rrrPct,
@@ -448,23 +468,38 @@ async function loadCraftingAndMounts() {
         use_journals: document.getElementById("journalToggle").checked,
       });
 
-      const hasEstimated = !calc.recipe.is_live_output || calc.ingredients.some((i) => !i.is_live);
-      if (hasEstimated) {
-        showNotice("Algunos precios de crafteo usan valores estimados porque AODP no tuvo órdenes recientes.", "warn");
+      const missing = calc.summary.missing_prices || [];
+      if (missing.length) {
+        showNotice(`AODP no reportó órdenes recientes para: ${missing.slice(0, 3).join(", ")}${missing.length > 3 ? "..." : ""}.`, "warn");
       } else {
         hideNotice();
       }
 
       document.getElementById("craftInputsNode").innerHTML = `
         <div class="text-[10px] uppercase text-muted">1. Materiales</div>
-        ${calc.ingredients.map((i) => `<div class="flex items-center justify-between gap-2 text-[11px]"><div class="flex items-center gap-2 min-w-0"><div class="w-7 h-7 neo-well rounded-lg p-0.5 shrink-0">${imgTag(i.icon_url, i.name)}</div><span class="truncate">${i.qty_total}× ${i.name}</span></div><span class="font-mono shrink-0">${fmt(i.subtotal)} s</span></div>`).join("")}
+        ${calc.ingredients.map((i) => `
+          <div class="flex items-center justify-between gap-2 text-[11px]">
+            <div class="flex items-center gap-2 min-w-0">
+              <div class="w-7 h-7 neo-well rounded-lg p-0.5 shrink-0">${imgTag(i.icon_url, i.name)}</div>
+              <div class="min-w-0">
+                <div class="truncate">${i.qty_total}× ${i.name}</div>
+                <div class="text-[9px] text-muted">${i.is_live ? i.source_city : i.source_city}${i.returnable === false ? " · sin RRR" : ""}</div>
+              </div>
+            </div>
+            <span class="font-mono shrink-0 ${i.unit_price ? "" : "text-terracotta"}">${i.unit_price ? fmt(i.subtotal) + " s" : "—"}</span>
+          </div>`).join("")}
         <div class="pt-1.5 border-t border-white/10 flex justify-between text-xs font-semibold"><span>Bruto</span><span class="font-mono">${fmt(calc.summary.raw_material_cost)} s</span></div>
       `;
       document.getElementById("craftFeeLabel").textContent = `Estación: ${fmt(calc.summary.station_cost)} s`;
-      document.getElementById("craftFocusLabel").textContent = `~${fmt(calc.summary.silver_per_focus)} s/focus`;
+      document.getElementById("craftFocusLabel").textContent = calc.recipe.focus_cost > 0
+        ? `~${fmt(calc.summary.silver_per_focus)} s/focus`
+        : "Sin foco base";
+      const prodNote = calc.summary.amount_crafted > 1
+        ? `${calc.summary.qty}× lote → ${calc.summary.produced_qty} uds`
+        : `${calc.summary.produced_qty}×`;
       document.getElementById("craftOutputNode").innerHTML = `
         <div class="text-[10px] uppercase text-muted">3. Producto Final</div>
-        <div class="flex items-center gap-2.5"><div class="w-10 h-10 neo-well rounded-xl p-1 shrink-0">${imgTag(calc.recipe.icon_url, calc.recipe.name)}</div><div><div class="text-xs font-bold">${calc.summary.qty}× ${calc.recipe.name}</div><div class="text-[10px] text-muted">${calc.recipe.target_city} (${fmt(calc.recipe.output_unit_price)} s/u)</div></div></div>
+        <div class="flex items-center gap-2.5"><div class="w-10 h-10 neo-well rounded-xl p-1 shrink-0">${imgTag(calc.recipe.icon_url, calc.recipe.name)}</div><div class="min-w-0"><div class="text-xs font-bold truncate">${prodNote} ${calc.recipe.name}</div><div class="text-[10px] text-muted">${calc.recipe.target_city} (${calc.recipe.output_unit_price ? fmt(calc.recipe.output_unit_price) + " s/u" : "Sin orden AODP"})</div></div></div>
         <div class="pt-1.5 border-t border-white/10 flex justify-between text-xs font-semibold"><span>Venta neta</span><span class="font-mono text-sage">${fmt(calc.summary.net_revenue)} s</span></div>
       `;
       document.getElementById("craftTotalCost").textContent = `${fmt(calc.summary.total_cost)} s`;
@@ -812,7 +847,118 @@ clearBtn.addEventListener("click", () => {
   clearBtn.classList.add("hidden");
   renderRecentDropdown();
 });
-document.addEventListener("click", (e) => { if (!globalSearch.contains(e.target) && !dropdown.contains(e.target)) dropdown.classList.add("hidden"); });
+document.addEventListener("click", (e) => {
+  if (!globalSearch.contains(e.target) && !dropdown.contains(e.target)) dropdown.classList.add("hidden");
+  const cs = document.getElementById("craftSearchInput");
+  const cd = document.getElementById("craftSearchDropdown");
+  if (cs && cd && !cs.contains(e.target) && !cd.contains(e.target)) cd.classList.add("hidden");
+});
+
+function renderCraftVariantControls() {
+  const box = document.getElementById("craftVariantBox");
+  const data = state.craftFamilyData;
+  if (!box || !data || !state.craftOutputId) {
+    if (box) box.classList.add("hidden");
+    return;
+  }
+  box.classList.remove("hidden");
+  document.getElementById("craftFamilyTitle").textContent = data.name_es;
+  document.getElementById("craftFamilyCat").textContent = `${data.category} · ${data.name_en}`;
+  document.getElementById("craftOutIdTag").textContent = state.craftOutputId;
+
+  const variants = data.variants || [];
+  const pickVariant = (tierVal, enchVal) => {
+    const exact = variants.find((v) => v.tier === tierVal && v.enchant === enchVal);
+    if (exact) return exact;
+    const sameTier = variants.find((v) => v.tier === tierVal);
+    return sameTier || variants[0];
+  };
+
+  document.getElementById("craftTierPills").innerHTML = (data.tiers || []).map((t) => `
+    <button type="button" data-ctier="${t}" class="px-2 py-1 rounded-lg font-mono text-[11px] transition ${t === state.craftTier ? "neo-pill text-brass font-bold" : "glass-subtle text-muted hover:text-white"}">T${t}</button>
+  `).join("");
+  document.querySelectorAll("[data-ctier]").forEach((b) => b.addEventListener("click", () => {
+    const chosen = pickVariant(Number(b.dataset.ctier), state.craftEnchant);
+    if (!chosen) return;
+    state.craftTier = chosen.tier;
+    state.craftEnchant = chosen.enchant;
+    state.craftOutputId = chosen.output_id;
+    loadCraftingAndMounts();
+  }));
+
+  const validEnchs = new Set(variants.filter((v) => v.tier === state.craftTier).map((v) => v.enchant));
+  const enchs = (data.enchants || [0]).length ? data.enchants : [0];
+  document.getElementById("craftEnchantPills").innerHTML = enchs.map((e) => {
+    const available = validEnchs.has(e);
+    return `<button type="button" data-cench="${e}" ${available ? "" : "disabled"} class="px-2 py-1 rounded-lg font-mono text-[11px] transition ${e === state.craftEnchant ? "neo-pill text-brass font-bold" : available ? "glass-subtle text-muted hover:text-white" : "opacity-30 cursor-not-allowed bg-[#141a23] text-muted"}">.${e}</button>`;
+  }).join("");
+  document.querySelectorAll("[data-cench]").forEach((b) => b.addEventListener("click", () => {
+    const chosen = pickVariant(state.craftTier, Number(b.dataset.cench));
+    if (!chosen) return;
+    state.craftTier = chosen.tier;
+    state.craftEnchant = chosen.enchant;
+    state.craftOutputId = chosen.output_id;
+    loadCraftingAndMounts();
+  }));
+}
+
+async function selectCraftFamily(familyKey) {
+  try {
+    const data = await apiGet(`/api/crafting/variants/${encodeURIComponent(familyKey)}`);
+    state.craftFamilyData = data;
+    const defVar = data.variants.find((v) => v.tier === 4 && v.enchant === 0)
+      || data.variants.find((v) => v.enchant === 0)
+      || data.variants[0];
+    if (!defVar) {
+      showNotice(`No se encontraron variantes crafteables para ${familyKey}.`, "warn");
+      return;
+    }
+    state.craftTier = defVar.tier;
+    state.craftEnchant = defVar.enchant;
+    state.craftOutputId = defVar.output_id;
+    await loadCraftingAndMounts();
+  } catch (err) {
+    showNotice(`No se pudo cargar la receta: ${err.message}`, "error");
+  }
+}
+
+let craftSearchTimer = null;
+const craftSearchInput = document.getElementById("craftSearchInput");
+const craftSearchDropdown = document.getElementById("craftSearchDropdown");
+if (craftSearchInput && craftSearchDropdown) {
+  craftSearchInput.addEventListener("input", () => {
+    const q = craftSearchInput.value.trim();
+    clearTimeout(craftSearchTimer);
+    if (!q) {
+      craftSearchDropdown.classList.add("hidden");
+      return;
+    }
+    craftSearchTimer = setTimeout(async () => {
+      try {
+        const data = await apiGet(`/api/crafting/search?q=${encodeURIComponent(q)}&limit=18`);
+        craftSearchDropdown.innerHTML = data.results.length ? data.results.map((r) => `
+          <button type="button" data-cpick="${r.family_key}" class="w-full text-left px-3 py-2 rounded-xl hover:bg-white/10 flex items-center justify-between gap-2 transition">
+            <div class="min-w-0">
+              <div class="text-xs font-semibold truncate">${r.name_es} <span class="text-muted font-normal">/ ${r.name_en}</span></div>
+              <div class="text-[10px] text-muted">${r.category} · ${r.tiers.map((t) => "T" + t).join(", ")}</div>
+            </div>
+            <span class="text-[11px] font-mono text-brass shrink-0">Craftear →</span>
+          </button>
+        `).join("") : `<div class="p-3 text-xs text-muted">Sin recetas encontradas para "${q}".</div>`;
+        craftSearchDropdown.classList.remove("hidden");
+        craftSearchDropdown.querySelectorAll("[data-cpick]").forEach((b) => b.addEventListener("click", () => {
+          const fk = b.dataset.cpick;
+          craftSearchDropdown.classList.add("hidden");
+          craftSearchInput.value = "";
+          selectCraftFamily(fk);
+        }));
+      } catch (err) {
+        craftSearchDropdown.innerHTML = `<div class="p-3 text-xs text-terracotta">Error buscando recetas: ${err.message}</div>`;
+        craftSearchDropdown.classList.remove("hidden");
+      }
+    }, 220);
+  });
+}
 
 document.querySelectorAll(".quick-pick").forEach((b) => b.addEventListener("click", () => {
   state.familyKey = b.dataset.quick;

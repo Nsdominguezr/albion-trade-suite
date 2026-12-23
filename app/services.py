@@ -479,72 +479,189 @@ def _extract_best_price(rows: list[dict[str, Any]], item_id: str, preferred_city
     return best_val, best_city
 
 
+async def get_craftable_family_variants(family_key: str) -> dict[str, Any]:
+    """Devuelve todas las variantes crafteables (tier/encantamiento) disponibles para una familia."""
+    variants = db.get_recipe_variants(family_key)
+    if not variants:
+        raise ValueError(f"No hay recetas indexadas para la familia '{family_key}'.")
+    tiers = sorted({int(v["tier"]) for v in variants if int(v["tier"]) > 0})
+    enchants = sorted({int(v["enchant"]) for v in variants})
+    base = next((v for v in variants if int(v["enchant"]) == 0), variants[0])
+    return {
+        "family_key": family_key,
+        "name_es": base.get("name_es") or family_key,
+        "name_en": base.get("name_en") or family_key,
+        "category": base.get("category") or clients.infer_category(family_key),
+        "tiers": tiers,
+        "enchants": enchants,
+        "variants": [
+            {
+                "output_id": v["output_id"],
+                "tier": int(v["tier"]),
+                "enchant": int(v["enchant"]),
+                "name_es": v.get("name_es") or v["output_id"],
+                "name_en": v.get("name_en") or v["output_id"],
+                "amount_crafted": int(v.get("amount_crafted") or 1),
+                "focus_cost": int(v.get("focus_cost") or 0),
+                "icon_url": icon_url(v["output_id"], 1),
+            }
+            for v in variants
+        ],
+    }
+
+
 async def calculate_crafting(
-    recipe_key: str,
+    recipe_key: str = "bag_t4",
     server: str = "west",
     premium: bool = True,
     rrr_pct: float = 36.7,
     qty: int = 40,
     station_fee_per_100: int = 420,
     use_journals: bool = True,
+    output_id: str | None = None,
+    quality: int = 1,
 ) -> dict[str, Any]:
-    """Calcula rentabilidad de crafteo/refinado con precios reales de AODP."""
-    recipe = next((r for r in CRAFTING_RECIPES if r["key"] == recipe_key), CRAFTING_RECIPES[0])
-    ids = [recipe["output_id"]] + [ing["item_id"] for ing in recipe["ingredients"]]
+    """Calcula rentabilidad de crafteo/refinado (receta rápida o cualquier UniqueName oficial)."""
+    dynamic_rec = db.get_recipe_by_output_id(output_id) if output_id else None
+    static_rec = (
+        next((r for r in CRAFTING_RECIPES if r["output_id"] == output_id), None)
+        if output_id
+        else next((r for r in CRAFTING_RECIPES if r["key"] == recipe_key), CRAFTING_RECIPES[0])
+    )
+
+    if output_id and not dynamic_rec and not static_rec:
+        raise ValueError(f"Receta no encontrada para '{output_id}'.")
+
+    use_dynamic = dynamic_rec is not None
+    if use_dynamic:
+        assert dynamic_rec is not None
+        out_id = dynamic_rec["output_id"]
+        out_name = dynamic_rec.get("name_es") or dynamic_rec.get("name_en") or out_id
+        raw_ingredients = dynamic_rec["ingredients"]
+        amount_crafted = max(1, int(dynamic_rec.get("amount_crafted") or 1))
+        focus_cost = max(0, int(dynamic_rec.get("focus_cost") or 0))
+        item_value = max(0, int(dynamic_rec.get("item_value") or 0))
+        journal_val = static_rec["journal_value"] if static_rec else 0
+        target_city_default = (
+            static_rec["target_city"]
+            if static_rec
+            else ("Black Market" if clients.infer_category(dynamic_rec["family_key"]) in {"Armas y Secundarias", "Armaduras", "Bolsas y Capas"} else "Caerleon")
+        )
+        fallback_out_price = static_rec["fallback_output_price"] if static_rec else 0
+        key_out = out_id
+    else:
+        assert static_rec is not None
+        out_id = static_rec["output_id"]
+        out_name = static_rec["name"]
+        raw_ingredients = static_rec["ingredients"]
+        amount_crafted = 1
+        focus_cost = static_rec["focus_cost"]
+        item_value = 0
+        journal_val = static_rec["journal_value"]
+        target_city_default = static_rec["target_city"]
+        fallback_out_price = static_rec["fallback_output_price"]
+        key_out = static_rec["key"]
+
+    names_map = db.get_items_names_map([ing["item_id"] for ing in raw_ingredients])
+    ids = [out_id] + [ing["item_id"] for ing in raw_ingredients]
+    qualities = [quality] if quality in (1, 2, 3, 4, 5) else [1]
+    if 1 not in qualities:
+        qualities = [1, quality]
     try:
-        rows = await clients.fetch_aodp_prices(server, ids, locations=CITIES, qualities=[1])
+        rows = await clients.fetch_aodp_prices(server, ids, locations=CITIES, qualities=qualities)
     except Exception:
         rows = []
 
     qty = max(1, qty)
     rrr = max(0.0, min(0.85, rrr_pct / 100.0))
     raw_mat_cost = 0.0
+    returnable_mat_cost = 0.0
+    non_returnable_mat_cost = 0.0
     ingredients_out = []
-    for ing in recipe["ingredients"]:
-        live_price, src_city = _extract_best_price(rows, ing["item_id"], mode="buy")
-        unit_price = live_price if live_price is not None else ing["fallback_price"]
-        subtotal = unit_price * ing["qty"] * qty
+    missing_items: list[str] = []
+
+    mat_rows = [r for r in rows if int(r.get("quality") or 1) == 1] or rows
+    for ing in raw_ingredients:
+        iid = ing["item_id"]
+        meta = names_map.get(iid) or {}
+        ing_name = ing.get("name") or meta.get("name_es") or meta.get("name_en") or iid
+        is_ret = bool(ing.get("returnable", True))
+        live_price, src_city = _extract_best_price(mat_rows, iid, mode="buy")
+        fallback_p = int(ing.get("fallback_price") or 0)
+        unit_price = live_price if live_price is not None else fallback_p
+        if live_price is None:
+            missing_items.append(ing_name)
+        subtotal = unit_price * int(ing["qty"]) * qty
         raw_mat_cost += subtotal
+        if is_ret:
+            returnable_mat_cost += subtotal
+        else:
+            non_returnable_mat_cost += subtotal
         ingredients_out.append(
             {
-                "item_id": ing["item_id"],
-                "name": ing["name"],
-                "qty_total": ing["qty"] * qty,
+                "item_id": iid,
+                "name": ing_name,
+                "qty_per_craft": int(ing["qty"]),
+                "qty_total": int(ing["qty"]) * qty,
                 "unit_price": unit_price,
-                "source_city": src_city if live_price else "Estimado",
+                "source_city": src_city if live_price is not None else ("Estimado" if fallback_p else "Sin precio AODP"),
                 "is_live": live_price is not None,
+                "returnable": is_ret,
                 "subtotal": subtotal,
-                "icon_url": icon_url(ing["item_id"], 1),
+                "icon_url": icon_url(iid, 1),
             }
         )
 
-    out_live, out_city = _extract_best_price(rows, recipe["output_id"], preferred_city=recipe["target_city"], mode="sell")
-    output_unit_price = out_live if out_live is not None else recipe["fallback_output_price"]
+    out_rows = [r for r in rows if int(r.get("quality") or 1) == qualities[0]] if quality > 1 else mat_rows
+    if quality > 1:
+        spec_out = [r for r in rows if int(r.get("quality") or 1) == quality]
+        if spec_out:
+            out_rows = spec_out
+    out_live, out_city = _extract_best_price(out_rows, out_id, preferred_city=target_city_default, mode="sell")
+    if out_live is None:
+        # Si no hay orden en la ciudad preferida, busca el mejor precio en cualquiera de las 8 ciudades
+        out_live, out_city = _extract_best_price(out_rows, out_id, preferred_city=None, mode="sell")
+    output_unit_price = out_live if out_live is not None else fallback_out_price
+    if out_live is None:
+        missing_items.append(out_name)
 
-    effective_mat_cost = raw_mat_cost * (1.0 - rrr)
-    station_cost = (recipe["nutrition"] * 0.1125) * (station_fee_per_100 / 100.0) * qty * 10.0
+    effective_mat_cost = returnable_mat_cost * (1.0 - rrr) + non_returnable_mat_cost
+    if use_dynamic:
+        nutrition_equiv = float(item_value) if item_value > 0 else float(focus_cost) * 0.15
+        station_cost = round((nutrition_equiv * 0.1125) * (station_fee_per_100 / 100.0) * qty)
+    else:
+        station_cost = round((static_rec["nutrition"] * 0.1125) * (station_fee_per_100 / 100.0) * qty * 10.0)  # type: ignore[index]
+
     total_cost = round(effective_mat_cost + station_cost)
-
-    tax = calculate_tax_rate(out_city if out_live else recipe["target_city"], premium)
-    net_revenue = round(output_unit_price * qty * (1.0 - tax))
-    journal_bonus = recipe["journal_value"] * qty if use_journals else 0
+    produced_qty = qty * amount_crafted
+    sell_city_used = out_city if out_live is not None else target_city_default
+    tax = calculate_tax_rate(sell_city_used, premium)
+    net_revenue = round(output_unit_price * produced_qty * (1.0 - tax))
+    journal_bonus = journal_val * qty if use_journals else 0
     net_profit = net_revenue + journal_bonus - total_cost
     margin_pct = round((net_profit / max(1, total_cost)) * 100.0, 1)
-    silver_per_focus = round(net_profit / max(1, recipe["focus_cost"] * qty), 1)
+    silver_per_focus = round(net_profit / max(1, focus_cost * qty), 1) if focus_cost > 0 else 0.0
 
     return {
         "recipe": {
-            "key": recipe["key"],
-            "name": recipe["name"],
-            "output_id": recipe["output_id"],
-            "icon_url": icon_url(recipe["output_id"], 1),
-            "target_city": out_city if out_live else recipe["target_city"],
+            "key": key_out,
+            "name": out_name,
+            "output_id": out_id,
+            "family_key": (dynamic_rec["family_key"] if dynamic_rec else clients.parse_unique_name(out_id)[1]),
+            "tier": (dynamic_rec["tier"] if dynamic_rec else clients.parse_unique_name(out_id)[0]),
+            "enchant": (dynamic_rec["enchant"] if dynamic_rec else clients.parse_unique_name(out_id)[2]),
+            "icon_url": icon_url(out_id, quality),
+            "target_city": sell_city_used,
             "output_unit_price": output_unit_price,
             "is_live_output": out_live is not None,
+            "amount_crafted": amount_crafted,
+            "focus_cost": focus_cost,
         },
         "ingredients": ingredients_out,
         "summary": {
             "qty": qty,
+            "produced_qty": produced_qty,
+            "amount_crafted": amount_crafted,
             "rrr_pct": rrr_pct,
             "raw_material_cost": round(raw_mat_cost),
             "effective_material_cost": round(effective_mat_cost),
@@ -555,6 +672,7 @@ async def calculate_crafting(
             "net_profit": net_profit,
             "margin_pct": margin_pct,
             "silver_per_focus": silver_per_focus,
+            "missing_prices": missing_items,
         },
     }
 

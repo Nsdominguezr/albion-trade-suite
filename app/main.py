@@ -53,6 +53,8 @@ class WatchlistCreate(BaseModel):
 
 class CraftingCalcRequest(BaseModel):
     recipe_key: str = "bag_t4"
+    output_id: str | None = None
+    quality: int = Field(1, ge=1, le=5)
     server: str = "west"
     premium: bool = True
     rrr_pct: float = 36.7
@@ -138,11 +140,12 @@ async def network_info(request: Request):
 
 @app.get("/api/health")
 async def health():
-    """Estado de salud del backend y tamaño del catálogo indexado."""
+    """Estado de salud del backend y tamaño del catálogo y recetas indexadas."""
     return {
         "status": "ok",
         "default_server": "west",
         "catalog_items": db.count_catalog_items(),
+        "crafting_recipes": db.count_crafting_recipes(),
     }
 
 
@@ -203,14 +206,34 @@ async def get_arbitrage(
 
 @app.get("/api/crafting/recipes")
 async def list_crafting_recipes():
-    """Lista las recetas configuradas para crafteo y refinado."""
-    return {"recipes": services.CRAFTING_RECIPES}
+    """Lista las recetas rápidas destacadas y el total de recetas indexadas."""
+    return {"recipes": services.CRAFTING_RECIPES, "total_indexed": db.count_crafting_recipes()}
+
+
+@app.get("/api/crafting/search")
+async def search_crafting_recipes(q: str = Query(..., min_length=1), limit: int = Query(20, ge=1, le=50)):
+    """Busca cualquier objeto crafteable/refinable/consumible/montura del catálogo oficial."""
+    if db.count_crafting_recipes() == 0:
+        await clients.ensure_recipes_loaded(force=False)
+    return {"query": q, "results": db.search_craftable_families(q, limit=limit)}
+
+
+@app.get("/api/crafting/variants/{family_key}")
+async def get_crafting_variants(family_key: str):
+    """Obtiene los Tiers y Encantamientos crafteables de una familia de objetos."""
+    try:
+        return await services.get_craftable_family_variants(family_key)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.post("/api/crafting/calculate")
 async def calc_crafting(req: CraftingCalcRequest):
     """Calcula ganancia neta de crafteo/refinado con precios reales."""
-    return await services.calculate_crafting(**req.model_dump())
+    try:
+        return await services.calculate_crafting(**req.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.get("/api/mounts/recipes")

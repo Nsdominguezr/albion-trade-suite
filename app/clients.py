@@ -26,6 +26,7 @@ GAMEINFO_SERVERS: dict[str, str] = {
 
 OPENALBION_BASE = "https://api.openalbion.com/api/v3"
 AO_BIN_ITEMS_URL = "https://raw.githubusercontent.com/ao-data/ao-bin-dumps/master/formatted/items.json"
+AO_BIN_FULL_ITEMS_URL = "https://raw.githubusercontent.com/ao-data/ao-bin-dumps/master/items.json"
 RENDER_ITEM_BASE = "https://render.albiononline.com/v1/item"
 
 DEFAULT_HEADERS = {
@@ -134,10 +135,11 @@ def _seed_fallback_catalog() -> None:
 
 
 async def ensure_catalog_loaded(force: bool = False) -> dict[str, Any]:
-    """Descarga e indexa `formatted/items.json` en ES-ES y EN-US si el catálogo está vacío."""
+    """Descarga e indexa `formatted/items.json` en ES-ES y EN-US, más recetas oficiales si faltan."""
     existing = db.count_catalog_items()
     if existing > 100 and not force:
-        return {"status": "cached", "count": existing}
+        recipes_info = await ensure_recipes_loaded(force=False)
+        return {"status": "cached", "count": existing, "recipes": recipes_info}
 
     try:
         client = get_http_client()
@@ -178,6 +180,192 @@ async def ensure_catalog_loaded(force: bool = False) -> dict[str, Any]:
     db.upsert_items_bulk(rows)
     data_file = db.get_data_dir() / "catalog_meta.json"
     data_file.write_text(json.dumps({"count": len(rows)}), encoding="utf-8")
+    recipes_info = await ensure_recipes_loaded(force=force)
+    return {"status": "synced", "count": len(rows), "recipes": recipes_info}
+
+
+def _resolve_recipe_item_id(uname: str, ench: int, catalog_ids: set[str]) -> str:
+    """Resuelve el ID compatible con AODP a partir de UniqueName y nivel de encantamiento."""
+    if ench > 0:
+        cand = f"{uname}@{ench}"
+        if not catalog_ids or cand in catalog_ids:
+            return cand
+    if not catalog_ids or uname in catalog_ids:
+        return uname
+    for level in (1, 2, 3, 4):
+        cand = f"{uname}@{level}"
+        if cand in catalog_ids:
+            return cand
+    return uname
+
+
+def _pick_primary_crafting_req(cr_raw: Any) -> dict[str, Any] | None:
+    """Selecciona la receta estándar principal omitiendo swaps de divisas o tokens opcionales."""
+    cr_list = cr_raw if isinstance(cr_raw, list) else [cr_raw]
+    valid = [
+        c
+        for c in cr_list
+        if isinstance(c, dict) and str(c.get("@swaptransaction", "")).lower() != "true" and c.get("craftresource")
+    ]
+    if not valid:
+        return None
+    for candidate in valid:
+        res_list = candidate["craftresource"] if isinstance(candidate["craftresource"], list) else [candidate["craftresource"]]
+        if not any("TOKEN" in str(r.get("@uniquename", "")) for r in res_list if isinstance(r, dict)):
+            return candidate
+    return valid[0]
+
+
+def extract_crafting_recipes_from_dump(
+    raw_items_tree: dict[str, Any], catalog_ids: set[str] | None = None
+) -> list[tuple[str, str, int, int, int, int, str, float, int, str]]:
+    """Extrae recetas de crafteo/refinado/consumibles/monturas desde el árbol completo items.json."""
+    items_root = raw_items_tree.get("items", raw_items_tree)
+    cat_ids = catalog_ids if catalog_ids is not None else set()
+
+    explicit_iv: dict[str, int] = {}
+    raw_recipes: dict[str, dict[str, Any]] = {}
+
+    for group_vals in items_root.values():
+        if not isinstance(group_vals, list):
+            continue
+        for item in group_vals:
+            if not isinstance(item, dict):
+                continue
+            uname = str(item.get("@uniquename") or "").strip()
+            if not uname or uname.startswith(_IGNORED_PREFIXES):
+                continue
+
+            if item.get("@itemvalue"):
+                try:
+                    explicit_iv[uname] = int(float(item["@itemvalue"]))
+                except (TypeError, ValueError):
+                    pass
+
+            try:
+                weight = float(item.get("@weight") or 1.0)
+            except (TypeError, ValueError):
+                weight = 1.0
+            root_ench = int(item.get("@enchantmentlevel") or 0)
+            crafting_cat = str(item.get("@craftingcategory") or item.get("@shopsubcategory1") or "")
+
+            variants: list[tuple[int, Any]] = []
+            if item.get("craftingrequirements"):
+                variants.append((root_ench, item["craftingrequirements"]))
+
+            enchs = item.get("enchantments")
+            if isinstance(enchs, dict):
+                elist = enchs.get("enchantment", [])
+                if isinstance(elist, dict):
+                    elist = [elist]
+                for eo in elist:
+                    if isinstance(eo, dict) and eo.get("craftingrequirements"):
+                        variants.append((int(eo.get("@enchantmentlevel") or 0), eo["craftingrequirements"]))
+
+            for elvl, cr_raw in variants:
+                chosen = _pick_primary_crafting_req(cr_raw)
+                if not chosen:
+                    continue
+                out_id = _resolve_recipe_item_id(uname, elvl, cat_ids)
+                if cat_ids and out_id not in cat_ids:
+                    continue
+                tier, family_key, parsed_ench = parse_unique_name(out_id)
+                if tier == 0:
+                    continue
+
+                res_raw = chosen.get("craftresource")
+                res_list = res_raw if isinstance(res_raw, list) else [res_raw]
+                ingredients: list[dict[str, Any]] = []
+                for res in res_list:
+                    if not isinstance(res, dict) or not res.get("@uniquename"):
+                        continue
+                    try:
+                        cnt = max(1, int(float(res.get("@count") or 1)))
+                    except (TypeError, ValueError):
+                        cnt = 1
+                    r_ench = int(res.get("@enchantmentlevel") or 0)
+                    rid = _resolve_recipe_item_id(str(res["@uniquename"]), r_ench, cat_ids)
+                    ingredients.append(
+                        {
+                            "item_id": rid,
+                            "qty": cnt,
+                            "returnable": str(res.get("@maxreturnamount", "")) != "0",
+                        }
+                    )
+                if not ingredients or out_id in raw_recipes:
+                    continue
+
+                try:
+                    amount_crafted = max(1, int(float(chosen.get("@amountcrafted") or 1)))
+                except (TypeError, ValueError):
+                    amount_crafted = 1
+                try:
+                    focus_cost = max(0, int(round(float(chosen.get("@craftingfocus") or 0))))
+                except (TypeError, ValueError):
+                    focus_cost = 0
+
+                raw_recipes[out_id] = {
+                    "output_id": out_id,
+                    "family_key": family_key,
+                    "tier": tier,
+                    "enchant": parsed_ench,
+                    "amount_crafted": amount_crafted,
+                    "focus_cost": focus_cost,
+                    "crafting_cat": crafting_cat,
+                    "weight": weight,
+                    "explicit_iv": explicit_iv.get(out_id, explicit_iv.get(uname, 0)),
+                    "ingredients": ingredients,
+                }
+
+    # Calcula item_value compuesto (dos pasadas para alcohol/refinados derivados)
+    iv_map = dict(explicit_iv)
+    for _ in range(2):
+        for out_id, rec in raw_recipes.items():
+            if iv_map.get(out_id, 0) > 0:
+                continue
+            total_iv = sum(ing["qty"] * iv_map.get(ing["item_id"], iv_map.get(ing["item_id"].split("@")[0], 0)) for ing in rec["ingredients"])
+            if total_iv > 0:
+                iv_map[out_id] = max(1, round(total_iv / max(1, rec["amount_crafted"])))
+
+    rows: list[tuple[str, str, int, int, int, int, str, float, int, str]] = []
+    for out_id, rec in raw_recipes.items():
+        iv_val = rec["explicit_iv"] or iv_map.get(out_id, 0)
+        rows.append(
+            (
+                rec["output_id"],
+                rec["family_key"],
+                rec["tier"],
+                rec["enchant"],
+                rec["amount_crafted"],
+                rec["focus_cost"],
+                rec["crafting_cat"],
+                rec["weight"],
+                int(iv_val),
+                json.dumps(rec["ingredients"]),
+            )
+        )
+    return rows
+
+
+async def ensure_recipes_loaded(force: bool = False) -> dict[str, Any]:
+    """Descarga e indexa todas las recetas oficiales desde ao-bin-dumps/items.json una sola vez."""
+    existing = db.count_crafting_recipes()
+    if existing > 100 and not force:
+        return {"status": "cached", "count": existing}
+
+    try:
+        client = get_http_client()
+        resp = await client.get(AO_BIN_FULL_ITEMS_URL, timeout=45.0)
+        resp.raise_for_status()
+        raw_tree = resp.json()
+    except Exception as exc:
+        return {"status": "unavailable", "count": existing, "error": str(exc)}
+
+    catalog_ids = db.get_all_catalog_ids()
+    rows = extract_crafting_recipes_from_dump(raw_tree, catalog_ids=catalog_ids)
+    del raw_tree, resp
+    gc.collect()
+    db.upsert_recipes_bulk(rows)
     return {"status": "synced", "count": len(rows)}
 
 
