@@ -195,6 +195,11 @@
       </div>
     </nav>
 
+    <div id="globalNotice" class="hidden glass-panel rounded-2xl px-4 py-3 border text-xs flex items-center justify-between gap-3">
+      <span id="globalNoticeText" class="leading-relaxed"></span>
+      <button id="closeGlobalNotice" type="button" class="text-muted hover:text-white px-1.5 shrink-0">✕</button>
+    </div>
+
     <!-- TAB 1: BUSCADOR & 8 MERCADOS -->
     <section id="tab-inspector" class="grid grid-cols-1 xl:grid-cols-12 gap-4 sm:gap-5">
       <div class="xl:col-span-5 space-y-4 sm:space-y-5">
@@ -252,6 +257,7 @@
             </div>
             <span id="inspChartCity" class="neo-well px-2.5 py-1 rounded-lg text-[11px] font-medium">—</span>
           </div>
+          <div id="inspHistoryEmpty" class="hidden text-center text-xs text-muted py-12"></div>
           <canvas id="inspHistoryChart" class="w-full h-40"></canvas>
         </div>
       </div>

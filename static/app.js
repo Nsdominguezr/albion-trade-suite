@@ -54,9 +54,79 @@ function imgTag(url, alt, cls = "w-full h-full object-contain") {
   return `<img src="${url}" alt="${alt}" loading="lazy" decoding="async" class="${cls}" onerror="this.style.opacity='0.25'" />`;
 }
 
+const RECENT_SEARCHES_KEY = "albion_recent_searches_v1";
+
+function getRecentSearches() {
+  try {
+    const raw = localStorage.getItem(RECENT_SEARCHES_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentSearch(entry) {
+  if (!entry || !entry.family_key) return;
+  try {
+    const clean = {
+      family_key: entry.family_key,
+      name_es: entry.name_es || entry.family_key,
+      name_en: entry.name_en || "",
+      category: entry.category || "",
+      tier: entry.tier || null,
+      enchant: entry.enchant ?? null,
+    };
+    const next = [clean, ...getRecentSearches().filter((x) => x.family_key !== clean.family_key)].slice(0, 8);
+    localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(next));
+  } catch {
+    // localStorage no disponible
+  }
+}
+
+function clearRecentSearches() {
+  try {
+    localStorage.removeItem(RECENT_SEARCHES_KEY);
+  } catch {
+    // ignorar
+  }
+}
+
+function showNotice(message, tone = "warn") {
+  const box = document.getElementById("globalNotice");
+  const txt = document.getElementById("globalNoticeText");
+  if (!box || !txt) return;
+  const cls =
+    tone === "error"
+      ? "bg-terracotta-soft text-terracotta"
+      : tone === "ok"
+        ? "bg-sage-soft text-sage"
+        : "bg-brass-soft text-brass";
+  box.className = `glass-panel rounded-2xl px-4 py-3 border text-xs flex items-center justify-between gap-3 ${cls}`;
+  txt.textContent = message;
+  box.classList.remove("hidden");
+}
+
+function hideNotice() {
+  const box = document.getElementById("globalNotice");
+  if (box) box.classList.add("hidden");
+}
+
+document.getElementById("closeGlobalNotice")?.addEventListener("click", hideNotice);
+
+async function parseErrorResponse(res) {
+  try {
+    const data = await res.json();
+    if (data && data.detail) return String(data.detail);
+  } catch {
+    // respuesta no JSON
+  }
+  return `HTTP ${res.status}`;
+}
+
 async function apiGet(url) {
   const res = await fetch(url);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) throw new Error(await parseErrorResponse(res));
   return res.json();
 }
 
@@ -66,7 +136,7 @@ async function apiPost(url, body) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) throw new Error(await parseErrorResponse(res));
   return res.json();
 }
 
@@ -183,6 +253,22 @@ async function loadInspector() {
       </div>
     `).join("");
 
+    const hasAnyPrice = data.markets.some((m) => m.sell_min !== null || m.buy_max !== null);
+    if (!hasAnyPrice) {
+      showNotice(`La API de AODP no tiene precios recientes reportados para ${data.item.unique_name} (Q${data.item.quality}) en ${SERVER_LABELS[state.server]}.`, "warn");
+    } else {
+      hideNotice();
+    }
+
+    saveRecentSearch({
+      family_key: data.item.family_key,
+      name_es: data.item.name_es,
+      name_en: data.item.name_en,
+      category: data.item.category,
+      tier: data.item.tier,
+      enchant: data.item.enchant,
+    });
+
     document.getElementById("qualityMatrixBody").innerHTML = data.quality_matrix.map((row) => `
       <tr>
         <td class="py-2 px-2 text-left font-sans font-medium">${row.city}</td>
@@ -191,7 +277,11 @@ async function loadInspector() {
     `).join("") || `<tr><td colspan="6" class="py-4 text-center text-muted font-sans">Sin datos de calidad recientes en AODP.</td></tr>`;
 
     document.getElementById("inspChartCity").textContent = data.history_city;
+    const histCanvas = document.getElementById("inspHistoryChart");
+    const histEmpty = document.getElementById("inspHistoryEmpty");
     if (data.history.length) {
+      histEmpty.classList.add("hidden");
+      histCanvas.classList.remove("hidden");
       drawComboChart(
         "inspHistoryChart",
         data.history.map((h) => h.avg_price),
@@ -199,9 +289,21 @@ async function loadInspector() {
         data.history.map((h) => h.timestamp.slice(5)),
         "#52b788"
       );
+    } else {
+      histCanvas.classList.add("hidden");
+      histEmpty.textContent = "Sin historial reciente en AODP para esta variante.";
+      histEmpty.classList.remove("hidden");
     }
   } catch (err) {
-    document.getElementById("inspMarketsBody").innerHTML = `<tr><td colspan="6" class="p-6 text-center text-terracotta">Error consultando AODP: ${err.message}</td></tr>`;
+    const errMsg = `No se pudieron cargar los precios desde AODP: ${err.message}`;
+    document.getElementById("inspMarketsBody").innerHTML = `<tr><td colspan="6" class="p-6 text-center text-terracotta">${errMsg}</td></tr>`;
+    document.getElementById("inspMarketsMobile").innerHTML = `<div class="p-5 text-center text-xs text-terracotta">${errMsg}</div>`;
+    document.getElementById("qualityMatrixBody").innerHTML = `<tr><td colspan="6" class="py-4 text-center text-terracotta font-sans">${errMsg}</td></tr>`;
+    document.getElementById("inspHistoryChart").classList.add("hidden");
+    const histEmpty = document.getElementById("inspHistoryEmpty");
+    histEmpty.textContent = "Historial no disponible por fallo de conexión con AODP.";
+    histEmpty.classList.remove("hidden");
+    showNotice(errMsg, "error");
   } finally {
     tag.classList.add("hidden");
   }
@@ -222,9 +324,13 @@ async function loadArbitrage() {
     if (!state.arbResults.some((r) => r.unique_name === state.arbSelectedId)) {
       state.arbSelectedId = state.arbResults[0] ? state.arbResults[0].unique_name : null;
     }
+    hideNotice();
     renderArbitrageView();
   } catch (err) {
-    document.getElementById("arbTableBody").innerHTML = `<tr><td colspan="5" class="p-6 text-center text-terracotta">${err.message}</td></tr>`;
+    const msg = `No se pudo consultar el escáner de arbitraje en AODP: ${err.message}`;
+    document.getElementById("arbTableBody").innerHTML = `<tr><td colspan="5" class="p-6 text-center text-terracotta">${msg}</td></tr>`;
+    document.getElementById("arbMobileList").innerHTML = `<div class="p-6 text-center text-xs text-terracotta">${msg}</div>`;
+    showNotice(msg, "error");
   }
 }
 
@@ -312,124 +418,142 @@ async function loadCraftingAndMounts() {
   document.getElementById("craft-mounts-view").classList.toggle("hidden", state.craftMode !== "mounts");
   document.getElementById("craft-mounts-view").classList.toggle("grid", state.craftMode === "mounts");
 
-  if (state.craftMode === "gear") {
-    if (!state.craftRecipes) {
-      state.craftRecipes = (await apiGet("/api/crafting/recipes")).recipes;
+  try {
+    if (state.craftMode === "gear") {
+      if (!state.craftRecipes) {
+        state.craftRecipes = (await apiGet("/api/crafting/recipes")).recipes;
+      }
+      document.getElementById("recipeCards").innerHTML = state.craftRecipes.map((r) => `
+        <button type="button" data-recipe="${r.key}" class="w-full text-left p-2.5 rounded-xl transition flex items-center gap-3 ${r.key === state.recipeKey ? "neo-pill border-[#c9a66b]/45" : "glass-subtle"}">
+          <span class="text-xs font-semibold flex-1">${r.name}</span>
+          <span class="text-[11px] font-mono text-muted">${r.target_city}</span>
+        </button>
+      `).join("");
+      document.querySelectorAll("button[data-recipe]").forEach((b) => b.addEventListener("click", () => {
+        state.recipeKey = b.dataset.recipe;
+        loadCraftingAndMounts();
+      }));
+
+      const rrrPct = Number(document.getElementById("craftRrr").value);
+      document.getElementById("rrrLabel").textContent = `${rrrPct}%`;
+      document.getElementById("rrrRingVal").textContent = `${rrrPct}%`;
+
+      const calc = await apiPost("/api/crafting/calculate", {
+        recipe_key: state.recipeKey,
+        server: state.server,
+        premium: state.premium,
+        rrr_pct: rrrPct,
+        qty: Number(document.getElementById("craftQty").value) || 1,
+        station_fee_per_100: Number(document.getElementById("craftFee").value) || 0,
+        use_journals: document.getElementById("journalToggle").checked,
+      });
+
+      const hasEstimated = !calc.recipe.is_live_output || calc.ingredients.some((i) => !i.is_live);
+      if (hasEstimated) {
+        showNotice("Algunos precios de crafteo usan valores estimados porque AODP no tuvo órdenes recientes.", "warn");
+      } else {
+        hideNotice();
+      }
+
+      document.getElementById("craftInputsNode").innerHTML = `
+        <div class="text-[10px] uppercase text-muted">1. Materiales</div>
+        ${calc.ingredients.map((i) => `<div class="flex items-center justify-between gap-2 text-[11px]"><div class="flex items-center gap-2 min-w-0"><div class="w-7 h-7 neo-well rounded-lg p-0.5 shrink-0">${imgTag(i.icon_url, i.name)}</div><span class="truncate">${i.qty_total}× ${i.name}</span></div><span class="font-mono shrink-0">${fmt(i.subtotal)} s</span></div>`).join("")}
+        <div class="pt-1.5 border-t border-white/10 flex justify-between text-xs font-semibold"><span>Bruto</span><span class="font-mono">${fmt(calc.summary.raw_material_cost)} s</span></div>
+      `;
+      document.getElementById("craftFeeLabel").textContent = `Estación: ${fmt(calc.summary.station_cost)} s`;
+      document.getElementById("craftFocusLabel").textContent = `~${fmt(calc.summary.silver_per_focus)} s/focus`;
+      document.getElementById("craftOutputNode").innerHTML = `
+        <div class="text-[10px] uppercase text-muted">3. Producto Final</div>
+        <div class="flex items-center gap-2.5"><div class="w-10 h-10 neo-well rounded-xl p-1 shrink-0">${imgTag(calc.recipe.icon_url, calc.recipe.name)}</div><div><div class="text-xs font-bold">${calc.summary.qty}× ${calc.recipe.name}</div><div class="text-[10px] text-muted">${calc.recipe.target_city} (${fmt(calc.recipe.output_unit_price)} s/u)</div></div></div>
+        <div class="pt-1.5 border-t border-white/10 flex justify-between text-xs font-semibold"><span>Venta neta</span><span class="font-mono text-sage">${fmt(calc.summary.net_revenue)} s</span></div>
+      `;
+      document.getElementById("craftTotalCost").textContent = `${fmt(calc.summary.total_cost)} s`;
+      document.getElementById("craftTotalRevenue").textContent = `${fmt(calc.summary.net_revenue)} s`;
+      document.getElementById("craftJournalBonus").textContent = `+${fmt(calc.summary.journal_bonus)} s`;
+      const np = document.getElementById("craftNetProfit");
+      np.textContent = `${calc.summary.net_profit >= 0 ? "+" : ""}${fmt(calc.summary.net_profit)} s`;
+      np.className = `text-sm sm:text-base font-bold tabular-nums mt-1 ${calc.summary.net_profit >= 0 ? "text-sage" : "text-terracotta"}`;
+      const badge = document.getElementById("craftProfitBadge");
+      badge.textContent = `${calc.summary.margin_pct}% margen`;
+      badge.className = `px-3 py-1 rounded-full text-xs font-bold tabular-nums border ${calc.summary.net_profit >= 0 ? "bg-sage-soft text-sage" : "bg-terracotta-soft text-terracotta"}`;
+    } else {
+      if (!state.mountRecipes) {
+        state.mountRecipes = (await apiGet("/api/mounts/recipes")).mounts;
+      }
+      document.getElementById("mountCards").innerHTML = state.mountRecipes.map((m) => `
+        <button type="button" data-mount="${m.key}" class="w-full text-left p-2.5 rounded-xl transition flex items-center justify-between gap-2 ${m.key === state.mountKey ? "neo-pill border-[#c9a66b]/45" : "glass-subtle"}">
+          <span class="text-xs font-semibold truncate">${m.name}</span>
+          <span class="text-[11px] font-mono text-muted">${m.days}d</span>
+        </button>
+      `).join("");
+      document.querySelectorAll("button[data-mount]").forEach((b) => b.addEventListener("click", () => {
+        state.mountKey = b.dataset.mount;
+        loadCraftingAndMounts();
+      }));
+
+      document.querySelectorAll(".mount-flow-btn").forEach((b) => {
+        const active = b.dataset.mflow === state.mountFlow;
+        b.className = `mount-flow-btn py-1.5 px-2 rounded-lg font-medium transition ${active ? "neo-pill text-brass font-bold" : "bg-[#141a23] text-muted"}`;
+      });
+
+      const res = await apiPost("/api/mounts/calculate", {
+        mount_key: state.mountKey,
+        server: state.server,
+        premium: state.premium,
+        flow: state.mountFlow,
+        use_focus: document.getElementById("mountFocusToggle").checked,
+        qty: Number(document.getElementById("mountQty").value) || 1,
+        station_fee_per_100: Number(document.getElementById("mountFee").value) || 0,
+      });
+
+      const hasMountEst = res.mount.sell_city === "Estimado" || res.saddler.materials.some((m) => m.source_city === "Estimado");
+      if (hasMountEst) {
+        showNotice("Algunos precios de montura/materiales usan valores estimados porque AODP no tuvo órdenes recientes.", "warn");
+      } else {
+        hideNotice();
+      }
+
+      const b = res.breeding;
+      document.getElementById("mountHeaderTitle").textContent = `${res.mount.name} (${res.summary.qty}×)`;
+      document.getElementById("mountAdviceText").textContent = b.diff_vs_grown > 0
+        ? `Criar desde cría ahorra +${fmt(b.diff_vs_grown)} s frente a comprar adulto directo.`
+        : `Comprar animal adulto ahorra +${fmt(Math.abs(b.diff_vs_grown))} s frente a criar desde cría.`;
+
+      document.getElementById("mountStep1").innerHTML = state.mountFlow === "full" ? `
+        <div class="text-[10px] uppercase text-muted">1. Pastizal / Perrera (${res.mount.days}d)</div>
+        <div class="flex items-center gap-2"><div class="w-8 h-8 neo-well rounded-lg p-0.5 shrink-0">${imgTag(b.baby_icon, b.baby_name)}</div><div class="text-xs font-semibold truncate">${res.summary.qty}× ${b.baby_name}</div></div>
+        <div class="flex items-center gap-2"><div class="w-8 h-8 neo-well rounded-lg p-0.5 shrink-0">${imgTag(b.food_icon, b.food_name)}</div><div class="text-[11px] text-muted">${b.food_qty_total}× ${b.food_name}</div></div>
+        <div class="pt-1.5 border-t border-white/10 text-[11px] flex justify-between font-semibold"><span>Cría neta (${b.offspring_rate_pct}%):</span><span class="font-mono">${fmt(b.animal_cost_total)} s</span></div>
+      ` : `
+        <div class="text-[10px] uppercase text-muted">1. Compra Animal Adulto</div>
+        <div class="flex items-center gap-2.5"><div class="w-10 h-10 neo-well rounded-xl p-1 shrink-0">${imgTag(b.grown_icon, b.grown_name)}</div><div><div class="text-xs font-semibold">${res.summary.qty}× ${b.grown_name}</div><div class="text-[11px] text-muted">${fmt(b.grown_price)} s/u</div></div></div>
+        <div class="pt-1.5 border-t border-white/10 flex justify-between text-xs font-semibold"><span>Total animal:</span><span class="font-mono">${fmt(b.animal_cost_total)} s</span></div>
+      `;
+
+      document.getElementById("mountStep2").innerHTML = `
+        <div class="text-[10px] uppercase text-muted">2. Talabartería</div>
+        ${res.saddler.materials.map((m) => `<div class="flex items-center justify-between gap-2 text-[11px]"><div class="flex items-center gap-2 min-w-0"><div class="w-7 h-7 neo-well rounded-lg p-0.5 shrink-0">${imgTag(m.icon_url, m.name)}</div><span class="truncate">${m.qty_total}× ${m.name}</span></div><span class="font-mono shrink-0">${fmt(m.subtotal)} s</span></div>`).join("")}
+        <div class="pt-1.5 border-t border-white/10 flex justify-between text-[11px]"><span>Fee estación:</span><span class="font-mono">${fmt(res.saddler.station_fee_total)} s</span></div>
+      `;
+
+      document.getElementById("mountStep3").innerHTML = `
+        <div class="text-[10px] uppercase text-muted">3. Montura Final</div>
+        <div class="flex items-center gap-2.5"><div class="w-10 h-10 neo-well rounded-xl p-1 shrink-0">${imgTag(res.mount.mount_icon, res.mount.name)}</div><div><div class="text-xs font-bold">${res.summary.qty}× ${res.mount.name}</div><div class="text-[11px] text-muted">${res.mount.sell_city} (${fmt(res.mount.sell_price)} s/u)</div></div></div>
+        <div class="pt-1.5 border-t border-white/10 flex justify-between text-xs font-semibold"><span>Venta Neta:</span><span class="font-mono text-sage">${fmt(res.summary.net_revenue)} s</span></div>
+      `;
+
+      document.getElementById("mountTotalCost").textContent = `${fmt(res.summary.total_cost)} s`;
+      document.getElementById("mountTotalRev").textContent = `${fmt(res.summary.net_revenue)} s`;
+      document.getElementById("mountPerDay").textContent = `${res.summary.profit_per_day >= 0 ? "+" : ""}${fmt(res.summary.profit_per_day)} s/d`;
+      const mnp = document.getElementById("mountNetProfit");
+      mnp.textContent = `${res.summary.net_profit >= 0 ? "+" : ""}${fmt(res.summary.net_profit)} s`;
+      mnp.className = `text-sm sm:text-base font-bold tabular-nums mt-1 ${res.summary.net_profit >= 0 ? "text-sage" : "text-terracotta"}`;
+      const mb = document.getElementById("mountProfitBadge");
+      mb.textContent = `${res.summary.roi_pct}% ROI`;
+      mb.className = `px-3 py-1 rounded-full text-xs font-bold tabular-nums border ${res.summary.net_profit >= 0 ? "bg-sage-soft text-sage" : "bg-terracotta-soft text-terracotta"}`;
     }
-    document.getElementById("recipeCards").innerHTML = state.craftRecipes.map((r) => `
-      <button type="button" data-recipe="${r.key}" class="w-full text-left p-2.5 rounded-xl transition flex items-center gap-3 ${r.key === state.recipeKey ? "neo-pill border-[#c9a66b]/45" : "glass-subtle"}">
-        <span class="text-xs font-semibold flex-1">${r.name}</span>
-        <span class="text-[11px] font-mono text-muted">${r.target_city}</span>
-      </button>
-    `).join("");
-    document.querySelectorAll("button[data-recipe]").forEach((b) => b.addEventListener("click", () => {
-      state.recipeKey = b.dataset.recipe;
-      loadCraftingAndMounts();
-    }));
-
-    const rrrPct = Number(document.getElementById("craftRrr").value);
-    document.getElementById("rrrLabel").textContent = `${rrrPct}%`;
-    document.getElementById("rrrRingVal").textContent = `${rrrPct}%`;
-
-    const calc = await apiPost("/api/crafting/calculate", {
-      recipe_key: state.recipeKey,
-      server: state.server,
-      premium: state.premium,
-      rrr_pct: rrrPct,
-      qty: Number(document.getElementById("craftQty").value) || 1,
-      station_fee_per_100: Number(document.getElementById("craftFee").value) || 0,
-      use_journals: document.getElementById("journalToggle").checked,
-    });
-
-    document.getElementById("craftInputsNode").innerHTML = `
-      <div class="text-[10px] uppercase text-muted">1. Materiales</div>
-      ${calc.ingredients.map((i) => `<div class="flex items-center justify-between gap-2 text-[11px]"><div class="flex items-center gap-2 min-w-0"><div class="w-7 h-7 neo-well rounded-lg p-0.5 shrink-0">${imgTag(i.icon_url, i.name)}</div><span class="truncate">${i.qty_total}× ${i.name}</span></div><span class="font-mono shrink-0">${fmt(i.subtotal)} s</span></div>`).join("")}
-      <div class="pt-1.5 border-t border-white/10 flex justify-between text-xs font-semibold"><span>Bruto</span><span class="font-mono">${fmt(calc.summary.raw_material_cost)} s</span></div>
-    `;
-    document.getElementById("craftFeeLabel").textContent = `Estación: ${fmt(calc.summary.station_cost)} s`;
-    document.getElementById("craftFocusLabel").textContent = `~${fmt(calc.summary.silver_per_focus)} s/focus`;
-    document.getElementById("craftOutputNode").innerHTML = `
-      <div class="text-[10px] uppercase text-muted">3. Producto Final</div>
-      <div class="flex items-center gap-2.5"><div class="w-10 h-10 neo-well rounded-xl p-1 shrink-0">${imgTag(calc.recipe.icon_url, calc.recipe.name)}</div><div><div class="text-xs font-bold">${calc.summary.qty}× ${calc.recipe.name}</div><div class="text-[10px] text-muted">${calc.recipe.target_city} (${fmt(calc.recipe.output_unit_price)} s/u)</div></div></div>
-      <div class="pt-1.5 border-t border-white/10 flex justify-between text-xs font-semibold"><span>Venta neta</span><span class="font-mono text-sage">${fmt(calc.summary.net_revenue)} s</span></div>
-    `;
-    document.getElementById("craftTotalCost").textContent = `${fmt(calc.summary.total_cost)} s`;
-    document.getElementById("craftTotalRevenue").textContent = `${fmt(calc.summary.net_revenue)} s`;
-    document.getElementById("craftJournalBonus").textContent = `+${fmt(calc.summary.journal_bonus)} s`;
-    const np = document.getElementById("craftNetProfit");
-    np.textContent = `${calc.summary.net_profit >= 0 ? "+" : ""}${fmt(calc.summary.net_profit)} s`;
-    np.className = `text-sm sm:text-base font-bold tabular-nums mt-1 ${calc.summary.net_profit >= 0 ? "text-sage" : "text-terracotta"}`;
-    const badge = document.getElementById("craftProfitBadge");
-    badge.textContent = `${calc.summary.margin_pct}% margen`;
-    badge.className = `px-3 py-1 rounded-full text-xs font-bold tabular-nums border ${calc.summary.net_profit >= 0 ? "bg-sage-soft text-sage" : "bg-terracotta-soft text-terracotta"}`;
-  } else {
-    if (!state.mountRecipes) {
-      state.mountRecipes = (await apiGet("/api/mounts/recipes")).mounts;
-    }
-    document.getElementById("mountCards").innerHTML = state.mountRecipes.map((m) => `
-      <button type="button" data-mount="${m.key}" class="w-full text-left p-2.5 rounded-xl transition flex items-center justify-between gap-2 ${m.key === state.mountKey ? "neo-pill border-[#c9a66b]/45" : "glass-subtle"}">
-        <span class="text-xs font-semibold truncate">${m.name}</span>
-        <span class="text-[11px] font-mono text-muted">${m.days}d</span>
-      </button>
-    `).join("");
-    document.querySelectorAll("button[data-mount]").forEach((b) => b.addEventListener("click", () => {
-      state.mountKey = b.dataset.mount;
-      loadCraftingAndMounts();
-    }));
-
-    document.querySelectorAll(".mount-flow-btn").forEach((b) => {
-      const active = b.dataset.mflow === state.mountFlow;
-      b.className = `mount-flow-btn py-1.5 px-2 rounded-lg font-medium transition ${active ? "neo-pill text-brass font-bold" : "bg-[#141a23] text-muted"}`;
-    });
-
-    const res = await apiPost("/api/mounts/calculate", {
-      mount_key: state.mountKey,
-      server: state.server,
-      premium: state.premium,
-      flow: state.mountFlow,
-      use_focus: document.getElementById("mountFocusToggle").checked,
-      qty: Number(document.getElementById("mountQty").value) || 1,
-      station_fee_per_100: Number(document.getElementById("mountFee").value) || 0,
-    });
-
-    const b = res.breeding;
-    document.getElementById("mountHeaderTitle").textContent = `${res.mount.name} (${res.summary.qty}×)`;
-    document.getElementById("mountAdviceText").textContent = b.diff_vs_grown > 0
-      ? `Criar desde cría ahorra +${fmt(b.diff_vs_grown)} s frente a comprar adulto directo.`
-      : `Comprar animal adulto ahorra +${fmt(Math.abs(b.diff_vs_grown))} s frente a criar desde cría.`;
-
-    document.getElementById("mountStep1").innerHTML = state.mountFlow === "full" ? `
-      <div class="text-[10px] uppercase text-muted">1. Pastizal / Perrera (${res.mount.days}d)</div>
-      <div class="flex items-center gap-2"><div class="w-8 h-8 neo-well rounded-lg p-0.5 shrink-0">${imgTag(b.baby_icon, b.baby_name)}</div><div class="text-xs font-semibold truncate">${res.summary.qty}× ${b.baby_name}</div></div>
-      <div class="flex items-center gap-2"><div class="w-8 h-8 neo-well rounded-lg p-0.5 shrink-0">${imgTag(b.food_icon, b.food_name)}</div><div class="text-[11px] text-muted">${b.food_qty_total}× ${b.food_name}</div></div>
-      <div class="pt-1.5 border-t border-white/10 text-[11px] flex justify-between font-semibold"><span>Cría neta (${b.offspring_rate_pct}%):</span><span class="font-mono">${fmt(b.animal_cost_total)} s</span></div>
-    ` : `
-      <div class="text-[10px] uppercase text-muted">1. Compra Animal Adulto</div>
-      <div class="flex items-center gap-2.5"><div class="w-10 h-10 neo-well rounded-xl p-1 shrink-0">${imgTag(b.grown_icon, b.grown_name)}</div><div><div class="text-xs font-semibold">${res.summary.qty}× ${b.grown_name}</div><div class="text-[11px] text-muted">${fmt(b.grown_price)} s/u</div></div></div>
-      <div class="pt-1.5 border-t border-white/10 flex justify-between text-xs font-semibold"><span>Total animal:</span><span class="font-mono">${fmt(b.animal_cost_total)} s</span></div>
-    `;
-
-    document.getElementById("mountStep2").innerHTML = `
-      <div class="text-[10px] uppercase text-muted">2. Talabartería</div>
-      ${res.saddler.materials.map((m) => `<div class="flex items-center justify-between gap-2 text-[11px]"><div class="flex items-center gap-2 min-w-0"><div class="w-7 h-7 neo-well rounded-lg p-0.5 shrink-0">${imgTag(m.icon_url, m.name)}</div><span class="truncate">${m.qty_total}× ${m.name}</span></div><span class="font-mono shrink-0">${fmt(m.subtotal)} s</span></div>`).join("")}
-      <div class="pt-1.5 border-t border-white/10 flex justify-between text-[11px]"><span>Fee estación:</span><span class="font-mono">${fmt(res.saddler.station_fee_total)} s</span></div>
-    `;
-
-    document.getElementById("mountStep3").innerHTML = `
-      <div class="text-[10px] uppercase text-muted">3. Montura Final</div>
-      <div class="flex items-center gap-2.5"><div class="w-10 h-10 neo-well rounded-xl p-1 shrink-0">${imgTag(res.mount.mount_icon, res.mount.name)}</div><div><div class="text-xs font-bold">${res.summary.qty}× ${res.mount.name}</div><div class="text-[11px] text-muted">${res.mount.sell_city} (${fmt(res.mount.sell_price)} s/u)</div></div></div>
-      <div class="pt-1.5 border-t border-white/10 flex justify-between text-xs font-semibold"><span>Venta Neta:</span><span class="font-mono text-sage">${fmt(res.summary.net_revenue)} s</span></div>
-    `;
-
-    document.getElementById("mountTotalCost").textContent = `${fmt(res.summary.total_cost)} s`;
-    document.getElementById("mountTotalRev").textContent = `${fmt(res.summary.net_revenue)} s`;
-    document.getElementById("mountPerDay").textContent = `${res.summary.profit_per_day >= 0 ? "+" : ""}${fmt(res.summary.profit_per_day)} s/d`;
-    const mnp = document.getElementById("mountNetProfit");
-    mnp.textContent = `${res.summary.net_profit >= 0 ? "+" : ""}${fmt(res.summary.net_profit)} s`;
-    mnp.className = `text-sm sm:text-base font-bold tabular-nums mt-1 ${res.summary.net_profit >= 0 ? "text-sage" : "text-terracotta"}`;
-    const mb = document.getElementById("mountProfitBadge");
-    mb.textContent = `${res.summary.roi_pct}% ROI`;
-    mb.className = `px-3 py-1 rounded-full text-xs font-bold tabular-nums border ${res.summary.net_profit >= 0 ? "bg-sage-soft text-sage" : "bg-terracotta-soft text-terracotta"}`;
+  } catch (err) {
+    showNotice(`Error calculando crafteo/monturas desde la API: ${err.message}`, "error");
   }
 }
 
@@ -440,14 +564,26 @@ async function loadGoldAndWatchlist() {
     state.goldLoadedServer = state.server;
     state.goldLoadedAt = Date.now();
     document.getElementById("miniGold").textContent = state.goldPrice ? `${fmt(state.goldPrice)} s` : "—";
-    document.getElementById("goldSummaryLabel").textContent = `Actual: ${fmt(state.goldPrice)} s (${g.diff_pct >= 0 ? "+" : ""}${g.diff_pct}%)`;
-    document.getElementById("goldSourceNote").textContent = `Fuente: ${g.source === "live" ? "AODP en vivo" : g.source === "cache" ? "Caché local" : "Respaldo SQLite"}`;
+    document.getElementById("goldSummaryLabel").textContent = g.current_price
+      ? `Actual: ${fmt(state.goldPrice)} s (${g.diff_pct >= 0 ? "+" : ""}${g.diff_pct}%)`
+      : "Sin datos de oro disponibles";
+    document.getElementById("goldSourceNote").textContent =
+      g.source === "live"
+        ? "Fuente: AODP en vivo"
+        : g.source === "cache"
+          ? "Fuente: Caché local"
+          : "API de Oro no disponible en vivo; mostrando último respaldo SQLite.";
     updateGoldConverter();
     if (state.tab === "gold" && g.points.length) {
       drawComboChart("goldChart", g.points.map((p) => p.price), null, g.points.map((p) => p.timestamp.slice(5, 10)), "#c9a66b");
+    } else if (state.tab === "gold" && !g.points.length) {
+      showNotice("La API de Oro (AODP) no devolvió datos ni hay respaldo guardado en SQLite.", "warn");
     }
-  } catch {
+  } catch (err) {
     document.getElementById("miniGold").textContent = "—";
+    document.getElementById("goldSummaryLabel").textContent = "API de Oro caída";
+    document.getElementById("goldSourceNote").textContent = `No se pudo consultar el oro: ${err.message}`;
+    if (state.tab === "gold") showNotice(`API de Oro no disponible: ${err.message}`, "error");
   }
 
   try {
@@ -466,11 +602,15 @@ async function loadGoldAndWatchlist() {
     `).join("") || `<div class="text-muted text-xs py-4 text-center">Sin alertas guardadas todavía.</div>`;
 
     document.querySelectorAll("[data-delwatch]").forEach((b) => b.addEventListener("click", async () => {
-      await fetch(`/api/watchlist/${b.dataset.delwatch}`, { method: "DELETE" });
-      loadGoldAndWatchlist();
+      try {
+        await fetch(`/api/watchlist/${b.dataset.delwatch}`, { method: "DELETE" });
+        loadGoldAndWatchlist();
+      } catch (err) {
+        showNotice(`No se pudo eliminar la alerta: ${err.message}`, "error");
+      }
     }));
-  } catch {
-    // silencioso si watchlist falla
+  } catch (err) {
+    document.getElementById("watchlistContainer").innerHTML = `<div class="text-xs text-terracotta py-4 text-center">No se pudieron evaluar las alertas por error de API: ${err.message}</div>`;
   }
 }
 
@@ -579,17 +719,64 @@ const globalSearch = document.getElementById("globalSearch");
 const clearBtn = document.getElementById("clearSearchBtn");
 const dropdown = document.getElementById("searchDropdown");
 
+function renderRecentDropdown() {
+  const recent = getRecentSearches();
+  if (!recent.length) {
+    dropdown.classList.add("hidden");
+    return;
+  }
+  dropdown.innerHTML = `
+    <div class="px-3 py-1.5 flex items-center justify-between text-[10px] uppercase tracking-wider text-muted">
+      <span>Búsquedas recientes</span>
+      <button type="button" id="clearRecentBtn" class="hover:text-white transition">Borrar</button>
+    </div>
+    ${recent.map((r) => `
+      <button type="button" data-recent="${r.family_key}" data-rtier="${r.tier || ""}" data-rench="${r.enchant ?? ""}" class="w-full text-left px-3 py-2 rounded-xl hover:bg-white/10 flex items-center justify-between gap-3 transition">
+        <div class="min-w-0">
+          <div class="text-xs font-semibold truncate">${r.name_es} ${r.tier ? `<span class="text-brass font-mono">T${r.tier}${r.enchant ? "." + r.enchant : ""}</span>` : ""}</div>
+          <div class="text-[10px] text-muted truncate">${r.name_en || r.family_key}${r.category ? " · " + r.category : ""}</div>
+        </div>
+        <span class="text-xs font-mono text-brass shrink-0">Abrir →</span>
+      </button>
+    `).join("")}
+  `;
+  dropdown.classList.remove("hidden");
+
+  document.getElementById("clearRecentBtn")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    clearRecentSearches();
+    dropdown.classList.add("hidden");
+  });
+
+  dropdown.querySelectorAll("[data-recent]").forEach((b) => b.addEventListener("click", () => {
+    state.familyKey = b.dataset.recent;
+    if (b.dataset.rtier) state.tier = Number(b.dataset.rtier);
+    if (b.dataset.rench !== "") state.enchant = Number(b.dataset.rench);
+    state.tab = "inspector";
+    dropdown.classList.add("hidden");
+    updateTopControls();
+    loadInspector();
+  }));
+}
+
+globalSearch.addEventListener("focus", () => {
+  if (!globalSearch.value.trim()) renderRecentDropdown();
+});
+
 globalSearch.addEventListener("input", () => {
   const q = globalSearch.value.trim();
   clearBtn.classList.toggle("hidden", !q);
   clearTimeout(searchTimer);
-  if (!q) { dropdown.classList.add("hidden"); return; }
+  if (!q) {
+    renderRecentDropdown();
+    return;
+  }
 
   searchTimer = setTimeout(async () => {
     try {
       const data = await apiGet(`/api/search?q=${encodeURIComponent(q)}&limit=15`);
       dropdown.innerHTML = data.results.length ? data.results.map((r) => `
-        <button type="button" data-pick="${r.family_key}" class="w-full text-left px-3 py-2 rounded-xl hover:bg-white/10 flex items-center justify-between gap-3 transition">
+        <button type="button" data-pick="${r.family_key}" data-nes="${r.name_es.replace(/"/g, "&quot;")}" data-nen="${r.name_en.replace(/"/g, "&quot;")}" data-cat="${r.category.replace(/"/g, "&quot;")}" class="w-full text-left px-3 py-2 rounded-xl hover:bg-white/10 flex items-center justify-between gap-3 transition">
           <div class="min-w-0">
             <div class="text-xs font-semibold truncate">${r.name_es} <span class="text-muted font-normal">/ ${r.name_en}</span></div>
             <div class="text-[10px] text-muted">${r.category} · Tiers: ${r.tiers.map((t) => "T" + t).join(", ")}</div>
@@ -599,6 +786,12 @@ globalSearch.addEventListener("input", () => {
       `).join("") : `<div class="p-3 text-xs text-muted">Sin resultados para "${q}".</div>`;
       dropdown.classList.remove("hidden");
       dropdown.querySelectorAll("[data-pick]").forEach((b) => b.addEventListener("click", () => {
+        saveRecentSearch({
+          family_key: b.dataset.pick,
+          name_es: b.dataset.nes,
+          name_en: b.dataset.nen,
+          category: b.dataset.cat,
+        });
         state.familyKey = b.dataset.pick;
         state.tab = "inspector";
         dropdown.classList.add("hidden");
@@ -607,13 +800,18 @@ globalSearch.addEventListener("input", () => {
         updateTopControls();
         loadInspector();
       }));
-    } catch {
-      dropdown.classList.add("hidden");
+    } catch (err) {
+      dropdown.innerHTML = `<div class="p-3 text-xs text-terracotta">No se pudo consultar el buscador: ${err.message}</div>`;
+      dropdown.classList.remove("hidden");
     }
   }, 220);
 });
 
-clearBtn.addEventListener("click", () => { globalSearch.value = ""; clearBtn.classList.add("hidden"); dropdown.classList.add("hidden"); });
+clearBtn.addEventListener("click", () => {
+  globalSearch.value = "";
+  clearBtn.classList.add("hidden");
+  renderRecentDropdown();
+});
 document.addEventListener("click", (e) => { if (!globalSearch.contains(e.target) && !dropdown.contains(e.target)) dropdown.classList.add("hidden"); });
 
 document.querySelectorAll(".quick-pick").forEach((b) => b.addEventListener("click", () => {
@@ -641,8 +839,18 @@ document.getElementById("premiumBtn").addEventListener("click", () => {
 });
 
 document.getElementById("syncCatalogBtn").addEventListener("click", async () => {
-  document.getElementById("catalogStatusBadge").textContent = "Sincronizando catálogo...";
-  await apiPost("/api/catalog/sync", {});
+  const badge = document.getElementById("catalogStatusBadge");
+  badge.textContent = "Sincronizando catálogo...";
+  try {
+    const res = await apiPost("/api/catalog/sync", {});
+    if (res.status === "fallback") {
+      showNotice(`No se pudo descargar el catálogo completo de ao-bin-dumps (${res.error || "sin conexión"}); usando respaldo local.`, "warn");
+    } else {
+      showNotice(`Catálogo bilingüe actualizado (${fmt(res.count)} objetos).`, "ok");
+    }
+  } catch (err) {
+    showNotice(`Error sincronizando catálogo desde GitHub: ${err.message}`, "error");
+  }
   await loadHealth();
 });
 
@@ -651,16 +859,21 @@ document.getElementById("addWatchBtn").addEventListener("click", async () => {
   const it = state.currentItemView.item;
   const target = state.currentItemView.best_buy ? state.currentItemView.best_buy.sell_min : 1000;
   const city = state.currentItemView.best_buy ? state.currentItemView.best_buy.city : "Caerleon";
-  await apiPost("/api/watchlist", {
-    server: state.server,
-    item_id: it.unique_name,
-    item_name: it.name_es,
-    city,
-    condition: "below",
-    target_price: target,
-  });
-  state.tab = "gold";
-  refreshActiveTab();
+  try {
+    await apiPost("/api/watchlist", {
+      server: state.server,
+      item_id: it.unique_name,
+      item_name: it.name_es,
+      city,
+      condition: "below",
+      target_price: target,
+    });
+    showNotice(`Alerta guardada para ${it.name_es} en ${city}.`, "ok");
+    state.tab = "gold";
+    refreshActiveTab({ forceGold: true });
+  } catch (err) {
+    showNotice(`No se pudo guardar la alerta en SQLite: ${err.message}`, "error");
+  }
 });
 
 document.querySelectorAll(".arb-tier-btn").forEach((b) => b.addEventListener("click", () => { state.arbTier = b.dataset.arbtier; loadArbitrage(); }));
