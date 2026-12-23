@@ -87,7 +87,10 @@ pip install -r requirements.txt
   ```bash
   uvicorn app.main:app --host 0.0.0.0 --port 8000
   ```
-* **Native Desktop App mode (standalone window):**
+* **Install in your OS App Launcher (no terminal needed afterwards):**
+  * **Linux (Arch / CachyOS Niri / Ubuntu / Fedora):** `./install_app.sh` *(registers `~/.local/share/applications/albion-trade-suite.desktop`)*
+  * **Windows:** right-click → Run with PowerShell on `install_app.ps1` *(adds Start Menu & Desktop shortcuts without a console window)*
+* **Manual Desktop App mode:**
   ```bash
   pip install -r requirements-desktop.txt
   python desktop.py
@@ -154,7 +157,9 @@ albion-trade-suite/
 │   ├── __init__.py
 │   └── test_suite.py     # Unit & integration tests (TestClient + isolated SQLite)
 ├── data/                 # (Runtime generated, gitignored) albion_local.db & metadata
-├── desktop.py            # Native desktop window launcher (PyWebView)
+├── desktop.py            # Native desktop window launcher (PyWebView / Chromium --app)
+├── install_app.sh        # Linux desktop launcher installer (CachyOS/Niri/etc.)
+├── install_app.ps1       # Windows consoleless shortcut installer
 ├── start.sh              # One-click launch script (Linux / macOS / Android Termux)
 ├── start.bat             # One-click launch script (Windows)
 ├── .gitignore            # Excludes .venv/, data/, *.db, __pycache__/ & local caches
