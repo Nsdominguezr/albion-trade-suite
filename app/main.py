@@ -1,0 +1,206 @@
+"""Servidor web local FastAPI para Albion Trade Suite."""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Literal
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from app import clients, db, services
+
+STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Inicializa SQLite y carga el catálogo bilingüe ES/EN al arrancar."""
+    db.init_db()
+    await clients.ensure_catalog_loaded(force=False)
+    yield
+
+
+app = FastAPI(
+    title="Albion Trade Suite (Local)",
+    description="Dashboard local no oficial de mercado, arbitraje, crafteo, monturas y builds para Albion Online.",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+if STATIC_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+class WatchlistCreate(BaseModel):
+    server: str = "west"
+    item_id: str = Field(min_length=2)
+    item_name: str = Field(min_length=1)
+    city: str = "Black Market"
+    condition: Literal["above", "below"] = "above"
+    target_price: int = Field(gt=0)
+
+
+class CraftingCalcRequest(BaseModel):
+    recipe_key: str = "bag_t4"
+    server: str = "west"
+    premium: bool = True
+    rrr_pct: float = 36.7
+    qty: int = 40
+    station_fee_per_100: int = 420
+    use_journals: bool = True
+
+
+class MountCalcRequest(BaseModel):
+    mount_key: str = "swiftclaw_t5"
+    server: str = "west"
+    premium: bool = True
+    flow: Literal["full", "saddler"] = "full"
+    use_focus: bool = True
+    qty: int = 10
+    station_fee_per_100: int = 400
+
+
+@app.get("/")
+async def index():
+    """Sirve la interfaz web principal si existe."""
+    index_file = STATIC_DIR / "index.html"
+    if index_file.exists():
+        return FileResponse(index_file)
+    return HTMLResponse("<h1>Albion Trade Suite Backend OK</h1><p>Frontend pendiente de instalar en static/index.html.</p>")
+
+
+@app.get("/api/health")
+async def health():
+    """Estado de salud del backend y tamaño del catálogo indexado."""
+    return {
+        "status": "ok",
+        "default_server": "west",
+        "catalog_items": db.count_catalog_items(),
+    }
+
+
+@app.post("/api/catalog/sync")
+async def sync_catalog():
+    """Fuerza la descarga y reindexado bilingüe desde ao-bin-dumps."""
+    return await clients.ensure_catalog_loaded(force=True)
+
+
+@app.get("/api/search")
+async def search_items(q: str = Query(..., min_length=1), limit: int = Query(20, ge=1, le=50)):
+    """Busca familias de objetos en español o inglés sin requerir Tier ni Encantamiento."""
+    return {"query": q, "results": db.search_families(q, limit=limit)}
+
+
+@app.get("/api/item/{family_key}")
+async def inspect_item(
+    family_key: str,
+    tier: int | None = None,
+    enchant: int | None = None,
+    quality: int = Query(1, ge=1, le=5),
+    server: str = "west",
+):
+    """Devuelve precios en los 8 mercados, matriz Q1-Q5 e historial de 7 días."""
+    try:
+        return await services.get_item_market_view(
+            family_key=family_key,
+            tier=tier,
+            enchant=enchant,
+            quality=quality,
+            server=server,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Error consultando AODP: {exc}") from exc
+
+
+@app.get("/api/arbitrage")
+async def get_arbitrage(
+    server: str = "west",
+    premium: bool = True,
+    tier: int | None = Query(None, ge=4, le=8),
+    max_age: int = Query(180, ge=1, le=10080),
+):
+    """Escanea rutas rentables entre ciudades y Black Market."""
+    try:
+        items = await services.scan_arbitrage(
+            server=server,
+            premium=premium,
+            tier_filter=tier,
+            max_age_minutes=max_age,
+        )
+        return {"server": clients.validate_server(server), "premium": premium, "results": items}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Error consultando arbitraje en AODP: {exc}") from exc
+
+
+@app.get("/api/crafting/recipes")
+async def list_crafting_recipes():
+    """Lista las recetas configuradas para crafteo y refinado."""
+    return {"recipes": services.CRAFTING_RECIPES}
+
+
+@app.post("/api/crafting/calculate")
+async def calc_crafting(req: CraftingCalcRequest):
+    """Calcula ganancia neta de crafteo/refinado con precios reales."""
+    return await services.calculate_crafting(**req.model_dump())
+
+
+@app.get("/api/mounts/recipes")
+async def list_mount_recipes():
+    """Lista las monturas configuradas para cría y talabartería."""
+    return {"mounts": services.MOUNT_RECIPES}
+
+
+@app.post("/api/mounts/calculate")
+async def calc_mounts(req: MountCalcRequest):
+    """Calcula rentabilidad de cría en pastizal/perrera + talabartería."""
+    return await services.calculate_mount_profit(**req.model_dump())
+
+
+@app.get("/api/gold")
+async def get_gold(server: str = "west", count: int = Query(48, ge=5, le=240)):
+    """Devuelve histórico y precio actual del oro."""
+    return await services.get_gold_overview(server=server, count=count)
+
+
+@app.get("/api/watchlist")
+async def get_watchlist(server: str = "west"):
+    """Lista y evalúa las alertas locales de la watchlist."""
+    return {"items": await services.get_evaluated_watchlist(server=server)}
+
+
+@app.post("/api/watchlist")
+async def create_watchlist(entry: WatchlistCreate):
+    """Guarda una nueva alerta en la watchlist SQLite."""
+    item = db.add_watchlist_item(
+        server=clients.validate_server(entry.server),
+        item_id=entry.item_id,
+        item_name=entry.item_name,
+        city=entry.city,
+        condition=entry.condition,
+        target_price=entry.target_price,
+    )
+    return {"item": item}
+
+
+@app.delete("/api/watchlist/{entry_id}")
+async def remove_watchlist(entry_id: int):
+    """Elimina una alerta de la watchlist."""
+    deleted = db.delete_watchlist_item(entry_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Alerta no encontrada.")
+    return {"deleted": True}
+
+
+@app.get("/api/builds")
+async def get_builds(
+    server: str = "west",
+    content_type: Literal["solo", "small", "medium", "zvz"] = "solo",
+):
+    """Devuelve builds PvP clasificadas por tamaño de grupo con fallback seguro."""
+    return await services.get_pvp_builds(server=server, content_type=content_type)
