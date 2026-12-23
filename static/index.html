@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Albion Trade Suite — Dashboard Local</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    :root {
+      --bg: #0c1016;
+      --card: #141a23;
+      --content: #0f141c;
+      --border: #263040;
+      --fg: #e6edf3;
+      --muted: #8b98a9;
+      --brass: #c9a66b;
+      --sage: #52b788;
+      --steel: #7fa1bd;
+      --terracotta: #d47a7a;
+    }
+
+    body {
+      background-color: var(--bg);
+      color: var(--fg);
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+
+    .ambient-stage { position: fixed; inset: 0; pointer-events: none; overflow: hidden; z-index: 0; }
+    .orb { position: absolute; border-radius: 9999px; filter: blur(120px); }
+    .orb-1 { width: 520px; height: 520px; top: -160px; left: -100px; background: radial-gradient(circle, rgba(100, 116, 139, 0.22) 0%, transparent 72%); }
+    .orb-2 { width: 560px; height: 560px; top: 18%; right: -160px; background: radial-gradient(circle, rgba(168, 139, 98, 0.14) 0%, transparent 72%); }
+    .orb-3 { width: 480px; height: 480px; bottom: -140px; left: 28%; background: radial-gradient(circle, rgba(71, 85, 105, 0.18) 0%, transparent 72%); }
+
+    .grid-backdrop {
+      position: fixed; inset: 0; pointer-events: none; z-index: 0;
+      background-image:
+        linear-gradient(to right, rgba(38, 48, 64, 0.35) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(38, 48, 64, 0.35) 1px, transparent 1px);
+      background-size: 48px 48px;
+      mask-image: radial-gradient(ellipse at center, black 30%, transparent 80%);
+    }
+
+    .glass-panel {
+      background: rgba(20, 26, 35, 0.76);
+      backdrop-filter: blur(20px) saturate(120%);
+      -webkit-backdrop-filter: blur(20px) saturate(120%);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      box-shadow: 0 18px 40px -14px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    }
+
+    .glass-subtle {
+      background: rgba(15, 20, 28, 0.68);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+    }
+
+    .neo-well {
+      background: rgba(13, 18, 25, 0.90);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      box-shadow: inset 3px 3px 8px rgba(0, 0, 0, 0.40), inset -2px -2px 6px rgba(255, 255, 255, 0.03);
+    }
+
+    .neo-pill {
+      background: rgba(26, 33, 44, 0.92);
+      border: 1px solid rgba(255, 255, 255, 0.11);
+      box-shadow: 4px 4px 10px rgba(0, 0, 0, 0.32), -2px -2px 6px rgba(255, 255, 255, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+    }
+    .neo-pill:active {
+      box-shadow: inset 2px 2px 6px rgba(0, 0, 0, 0.38);
+      transform: translateY(1px);
+    }
+
+    .text-sage { color: var(--sage); }
+    .bg-sage-soft { background-color: rgba(82, 183, 136, 0.12); border-color: rgba(82, 183, 136, 0.30); }
+    .text-brass { color: var(--brass); }
+    .bg-brass-soft { background-color: rgba(201, 166, 107, 0.12); border-color: rgba(201, 166, 107, 0.30); }
+    .text-terracotta { color: var(--terracotta); }
+    .bg-terracotta-soft { background-color: rgba(212, 122, 122, 0.12); border-color: rgba(212, 122, 122, 0.30); }
+    .text-steel { color: var(--steel); }
+    .text-muted { color: var(--muted); }
+
+    @keyframes dashFlow { to { stroke-dashoffset: -28; } }
+    .route-flow { stroke-dasharray: 6 6; animation: dashFlow 1.3s linear infinite; }
+    @keyframes pulseRing { 0%, 100% { transform: scale(1); opacity: 0.45; } 50% { transform: scale(1.38); opacity: 0.08; } }
+    .node-pulse { transform-box: fill-box; transform-origin: center; animation: pulseRing 2.5s ease-in-out infinite; }
+    @media (prefers-reduced-motion: reduce) { .route-flow, .node-pulse { animation: none !important; } }
+
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 9999px; }
+  </style>
+</head>
+<body class="min-h-screen antialiased relative overflow-x-hidden">
+  <div class="ambient-stage">
+    <div class="orb orb-1"></div>
+    <div class="orb orb-2"></div>
+    <div class="orb orb-3"></div>
+  </div>
+  <div class="grid-backdrop"></div>
+
+  <div class="relative z-10 max-w-7xl mx-auto p-3 sm:p-5 lg:p-6 space-y-4 sm:space-y-5">
+
+    <!-- Header & Buscador Bilingüe -->
+    <header class="glass-panel rounded-2xl p-3.5 sm:p-5 space-y-3.5 relative z-30">
+      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div class="flex items-center gap-3">
+          <div class="neo-pill w-10 h-10 sm:w-11 sm:h-11 rounded-2xl flex items-center justify-center shrink-0">
+            <svg class="w-5 h-5 text-brass" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M12 2L3 7v10l9 5 9-5V7l-9-5z"/><path d="M3 7l9 5 9-5"/><path d="M12 22V12"/>
+            </svg>
+          </div>
+          <div class="min-w-0">
+            <div class="flex items-center gap-2 flex-wrap">
+              <h1 class="text-base sm:text-xl font-bold tracking-tight">Albion Trade Suite</h1>
+              <span id="catalogStatusBadge" class="px-2 py-0.5 rounded-full text-[10px] font-medium uppercase tracking-wider bg-brass-soft text-brass border">
+                Cargando catálogo...
+              </span>
+            </div>
+            <p class="text-[11px] sm:text-xs text-muted truncate">
+              Búsqueda en Español e Inglés · Datos locales + APIs públicas (no oficial)
+            </p>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2 sm:gap-2.5">
+          <div class="neo-well p-1 rounded-xl flex items-center gap-1 text-[11px] sm:text-xs">
+            <button type="button" data-server="west" class="server-btn px-2.5 py-1.5 rounded-lg font-medium transition">Américas</button>
+            <button type="button" data-server="europe" class="server-btn px-2.5 py-1.5 rounded-lg font-medium transition">Europa</button>
+            <button type="button" data-server="east" class="server-btn px-2.5 py-1.5 rounded-lg font-medium transition">Asia</button>
+          </div>
+
+          <button id="premiumBtn" type="button" class="neo-pill px-3 py-2 rounded-xl flex items-center gap-2 text-[11px] sm:text-xs font-medium transition">
+            <span id="premiumDot" class="w-2 h-2 rounded-full bg-[#c9a66b]"></span>
+            <span id="premiumText">Premium (4%)</span>
+          </button>
+
+          <button id="syncCatalogBtn" type="button" title="Sincronizar catálogo ES/EN desde ao-bin-dumps" class="neo-pill px-3 py-2 rounded-xl text-[11px] sm:text-xs font-medium text-muted hover:text-white transition">
+            Catálogo
+          </button>
+
+          <button id="refreshBtn" type="button" class="neo-pill px-3 py-2 rounded-xl text-[11px] sm:text-xs font-semibold hover:brightness-110 active:scale-95 transition flex items-center gap-1.5 border border-[#c9a66b]/40">
+            <svg id="refreshSpin" class="w-3.5 h-3.5 text-brass transition-transform duration-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>
+            </svg>
+            <span>Actualizar</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Barra de Búsqueda Limpia (ES + EN) -->
+      <div class="relative">
+        <div class="neo-well rounded-2xl px-3.5 py-2.5 flex items-center gap-2.5">
+          <svg class="w-4 h-4 text-brass shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+          </svg>
+          <input id="globalSearch" type="text" placeholder="Buscar objeto en Español o Inglés (ej. Rompereinos, Bolsa, Swiftclaw, Buey, Capa de Morgana...)" class="w-full bg-transparent text-xs sm:text-sm focus:outline-none text-white placeholder:text-slate-400" />
+          <button id="clearSearchBtn" type="button" class="hidden text-xs text-muted hover:text-white px-1.5">✕</button>
+        </div>
+
+        <!-- Accesos rápidos sin tier ni encantamiento -->
+        <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-2 text-[11px]">
+          <span class="text-muted shrink-0">Populares:</span>
+          <button type="button" data-quick="2H_AXE_AVALON" data-tier="6" data-ench="2" class="quick-pick shrink-0 px-2.5 py-1 rounded-lg bg-[#0f141c] border border-[#263040] hover:border-[#c9a66b]/50 transition">Rompereinos</button>
+          <button type="button" data-quick="BAG" data-tier="4" data-ench="0" class="quick-pick shrink-0 px-2.5 py-1 rounded-lg bg-[#0f141c] border border-[#263040] hover:border-[#c9a66b]/50 transition">Bolsa</button>
+          <button type="button" data-quick="CAPEITEM_MORGANA" data-tier="6" data-ench="1" class="quick-pick shrink-0 px-2.5 py-1 rounded-lg bg-[#0f141c] border border-[#263040] hover:border-[#c9a66b]/50 transition">Capa de Morgana</button>
+          <button type="button" data-quick="MOUNT_COUGAR_KEEPER" data-tier="5" data-ench="0" class="quick-pick shrink-0 px-2.5 py-1 rounded-lg bg-[#0f141c] border border-[#263040] hover:border-[#c9a66b]/50 transition">Garra Presta</button>
+          <button type="button" data-quick="MOUNT_OX" data-tier="5" data-ench="0" class="quick-pick shrink-0 px-2.5 py-1 rounded-lg bg-[#0f141c] border border-[#263040] hover:border-[#c9a66b]/50 transition">Buey Transporte</button>
+          <button type="button" data-quick="METALBAR" data-tier="5" data-ench="1" class="quick-pick shrink-0 px-2.5 py-1 rounded-lg bg-[#0f141c] border border-[#263040] hover:border-[#c9a66b]/50 transition">Lingotes</button>
+          <button type="button" data-quick="POTION_HEAL" data-tier="6" data-ench="0" class="quick-pick shrink-0 px-2.5 py-1 rounded-lg bg-[#0f141c] border border-[#263040] hover:border-[#c9a66b]/50 transition">Poción Curativa</button>
+        </div>
+
+        <div id="searchDropdown" class="hidden absolute left-0 right-0 mt-1.5 glass-panel rounded-2xl p-2 shadow-2xl max-h-72 overflow-y-auto divide-y divide-white/10 z-40"></div>
+      </div>
+    </header>
+
+    <!-- Navegación Responsive -->
+    <nav class="glass-panel rounded-2xl p-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+      <div class="neo-well p-1 rounded-xl flex items-center gap-1 overflow-x-auto no-scrollbar">
+        <button type="button" data-tab="inspector" class="tab-btn shrink-0 px-3 py-2 rounded-lg text-xs font-semibold transition">1. Buscador &amp; Mercados</button>
+        <button type="button" data-tab="arbitrage" class="tab-btn shrink-0 px-3 py-2 rounded-lg text-xs font-semibold transition">2. Arbitraje &amp; Mapa</button>
+        <button type="button" data-tab="crafting" class="tab-btn shrink-0 px-3 py-2 rounded-lg text-xs font-semibold transition">3. Crafteo &amp; Monturas</button>
+        <button type="button" data-tab="gold" class="tab-btn shrink-0 px-3 py-2 rounded-lg text-xs font-semibold transition">4. Oro &amp; Watchlist</button>
+        <button type="button" data-tab="builds" class="tab-btn shrink-0 px-3 py-2 rounded-lg text-xs font-semibold transition">5. Builds PvP</button>
+      </div>
+      <div class="flex items-center justify-between sm:justify-end gap-3 text-[11px] text-muted px-2">
+        <span>Oro: <strong id="miniGold" class="text-brass font-mono">—</strong></span>
+        <span>·</span>
+        <span id="serverLabel" class="font-mono">Américas (west)</span>
+      </div>
+    </nav>
+
+    <!-- TAB 1: BUSCADOR & 8 MERCADOS -->
+    <section id="tab-inspector" class="grid grid-cols-1 xl:grid-cols-12 gap-4 sm:gap-5">
+      <div class="xl:col-span-5 space-y-4 sm:space-y-5">
+        <div class="glass-panel rounded-2xl p-4 sm:p-5 space-y-4">
+          <div class="flex items-start gap-3.5">
+            <div id="inspIcon" class="w-14 h-14 neo-well rounded-2xl p-1 flex items-center justify-center shrink-0"></div>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center justify-between gap-2">
+                <h2 id="inspTitle" class="text-base font-bold truncate">—</h2>
+                <button id="addWatchBtn" type="button" class="neo-pill shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-medium text-brass hover:brightness-110">
+                  + Alerta
+                </button>
+              </div>
+              <p id="inspSubtitle" class="text-xs text-muted truncate">—</p>
+              <p id="inspId" class="text-[11px] font-mono text-muted truncate mt-0.5">—</p>
+            </div>
+          </div>
+
+          <div class="space-y-2.5">
+            <div class="neo-well rounded-xl p-2.5">
+              <div class="text-[10px] uppercase tracking-wider text-muted mb-1.5">1. Tier</div>
+              <div id="tierBtns" class="grid grid-cols-5 gap-1.5"></div>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div class="neo-well rounded-xl p-2.5">
+                <div class="text-[10px] uppercase tracking-wider text-muted mb-1.5">2. Encantamiento</div>
+                <div id="enchantBtns" class="grid grid-cols-5 gap-1"></div>
+              </div>
+              <div class="neo-well rounded-xl p-2.5">
+                <div class="text-[10px] uppercase tracking-wider text-muted mb-1.5">3. Calidad</div>
+                <div id="qualityBtns" class="grid grid-cols-5 gap-1"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-3">
+            <div class="glass-subtle rounded-xl p-3">
+              <div class="text-[10px] uppercase text-muted">Mejor Compra</div>
+              <div id="inspBestBuy" class="text-sm sm:text-base font-bold tabular-nums text-steel mt-0.5">—</div>
+              <div id="inspBestBuyCity" class="text-[11px] text-muted truncate">—</div>
+            </div>
+            <div class="glass-subtle rounded-xl p-3">
+              <div class="text-[10px] uppercase text-muted">Mejor Venta</div>
+              <div id="inspBestSell" class="text-sm sm:text-base font-bold tabular-nums text-brass mt-0.5">—</div>
+              <div id="inspBestSellCity" class="text-[11px] text-muted truncate">—</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="glass-panel rounded-2xl p-4 sm:p-5">
+          <div class="flex items-center justify-between mb-2">
+            <div>
+              <h3 class="text-xs font-semibold">Histórico (/stats/history)</h3>
+              <p class="text-[11px] text-muted">Precio promedio diario + volumen</p>
+            </div>
+            <span id="inspChartCity" class="neo-well px-2.5 py-1 rounded-lg text-[11px] font-medium">—</span>
+          </div>
+          <canvas id="inspHistoryChart" class="w-full h-40"></canvas>
+        </div>
+      </div>
+
+      <div class="xl:col-span-7 space-y-4 sm:space-y-5">
+        <div class="glass-panel rounded-2xl overflow-hidden">
+          <div class="px-4 sm:px-5 py-3.5 border-b border-white/10 flex items-center justify-between gap-2">
+            <div>
+              <h3 class="text-sm font-semibold">Precios en los 8 Mercados</h3>
+              <p class="text-xs text-muted">Sell Min, Sell Max, Buy Max, Spread y antigüedad real en AODP.</p>
+            </div>
+            <span id="inspLoadingTag" class="hidden text-[11px] text-brass font-mono">Consultando...</span>
+          </div>
+          <div id="inspMarketsMobile" class="md:hidden divide-y divide-white/10"></div>
+          <div class="hidden md:block overflow-x-auto">
+            <table class="w-full text-left text-xs">
+              <thead class="text-[11px] uppercase tracking-wider text-muted border-b border-white/10 bg-[#0f141c]/50">
+                <tr>
+                  <th class="py-2.5 px-4 font-medium">Mercado</th>
+                  <th class="py-2.5 px-3 font-medium text-right">Sell Min</th>
+                  <th class="py-2.5 px-3 font-medium text-right">Sell Max</th>
+                  <th class="py-2.5 px-3 font-medium text-right">Buy Max</th>
+                  <th class="py-2.5 px-3 font-medium text-right">Spread</th>
+                  <th class="py-2.5 px-4 font-medium text-right">Edad</th>
+                </tr>
+              </thead>
+              <tbody id="inspMarketsBody" class="divide-y divide-white/10"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="glass-panel rounded-2xl p-4 sm:p-5 space-y-3">
+          <div>
+            <h3 class="text-sm font-semibold">Matriz Calidad (Q1 → Q5)</h3>
+            <p class="text-xs text-muted">Compara todas las calidades en el mismo lote de consulta.</p>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-xs text-right min-w-[440px]">
+              <thead class="text-[11px] text-muted border-b border-white/10">
+                <tr>
+                  <th class="py-2 px-2 text-left">Ciudad</th>
+                  <th class="py-2 px-2">Q1</th><th class="py-2 px-2">Q2</th><th class="py-2 px-2">Q3</th><th class="py-2 px-2">Q4</th><th class="py-2 px-2">Q5</th>
+                </tr>
+              </thead>
+              <tbody id="qualityMatrixBody" class="divide-y divide-white/10 font-mono tabular-nums"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: ARBITRAJE & MAPA -->
+    <section id="tab-arbitrage" class="hidden grid-cols-1 xl:grid-cols-12 gap-4 sm:gap-5">
+      <div class="xl:col-span-7 glass-panel rounded-2xl overflow-hidden flex flex-col">
+        <div class="px-4 sm:px-5 py-4 border-b border-white/10 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 class="text-sm font-semibold">Escáner de Arbitraje en Vivo</h2>
+              <p class="text-xs text-muted">Ganancia neta post-impuestos y Silver/kg transportado.</p>
+            </div>
+            <select id="arbAgeFilter" class="neo-well rounded-xl px-2.5 py-1.5 text-xs">
+              <option value="180">Máx. 3 horas</option>
+              <option value="30">Máx. 30 min</option>
+              <option value="60">Máx. 1 hora</option>
+              <option value="1440">Máx. 24 horas</option>
+            </select>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5 text-[11px]" id="arbTierFilters">
+            <button type="button" data-arbtier="all" class="arb-tier-btn px-2.5 py-1 rounded-lg">Todos</button>
+            <button type="button" data-arbtier="4" class="arb-tier-btn px-2.5 py-1 rounded-lg">T4</button>
+            <button type="button" data-arbtier="5" class="arb-tier-btn px-2.5 py-1 rounded-lg">T5</button>
+            <button type="button" data-arbtier="6" class="arb-tier-btn px-2.5 py-1 rounded-lg">T6</button>
+            <button type="button" data-arbtier="7" class="arb-tier-btn px-2.5 py-1 rounded-lg">T7</button>
+          </div>
+        </div>
+        <div id="arbMobileList" class="md:hidden divide-y divide-white/10"></div>
+        <div class="hidden md:block overflow-x-auto">
+          <table class="w-full text-left text-xs">
+            <thead class="text-[11px] uppercase tracking-wider text-muted border-b border-white/10 bg-[#0f141c]/50">
+              <tr>
+                <th class="py-3 px-4 font-medium">Objeto</th>
+                <th class="py-3 px-3 font-medium">Ruta</th>
+                <th class="py-3 px-3 font-medium text-right">Neto / u</th>
+                <th class="py-3 px-3 font-medium text-right">Silver / kg</th>
+                <th class="py-3 px-4 font-medium text-right">Edad</th>
+              </tr>
+            </thead>
+            <tbody id="arbTableBody" class="divide-y divide-white/10"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="xl:col-span-5 space-y-4">
+        <div class="glass-panel rounded-2xl p-4 sm:p-5 space-y-4">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-3 min-w-0">
+              <div id="arbSpotlightIcon" class="w-12 h-12 neo-well rounded-2xl p-1 flex items-center justify-center shrink-0"></div>
+              <div class="min-w-0">
+                <h3 id="arbDetailTitle" class="text-sm font-bold truncate">—</h3>
+                <p id="arbDetailMeta" class="text-[11px] font-mono text-muted truncate">—</p>
+              </div>
+            </div>
+            <div class="neo-well rounded-2xl px-3 py-2 flex items-center gap-2 shrink-0">
+              <svg class="w-9 h-9 -rotate-90" viewBox="0 0 36 36">
+                <circle cx="18" cy="18" r="14" fill="none" stroke="currentColor" stroke-opacity="0.14" stroke-width="3.2"/>
+                <circle id="roiArc" cx="18" cy="18" r="14" fill="none" stroke="#c9a66b" stroke-width="3.2" stroke-linecap="round" stroke-dasharray="88" stroke-dashoffset="44"/>
+              </svg>
+              <div>
+                <div class="text-[10px] text-muted uppercase">ROI</div>
+                <div id="roiGaugeText" class="text-xs font-bold tabular-nums text-brass">+0%</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="neo-well rounded-2xl p-3">
+            <div class="flex items-center justify-between text-[11px] mb-1 px-1">
+              <span class="text-muted">Mapa Táctico del Continente Real</span>
+              <span id="routeSummaryBadge" class="font-semibold text-brass">—</span>
+            </div>
+            <svg id="royalMap" viewBox="0 0 420 250" class="w-full h-48 sm:h-52 select-none"></svg>
+          </div>
+          <div id="citySpreadBars" class="space-y-2"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: CRAFTEO & CRÍA DE MONTURAS -->
+    <section id="tab-crafting" class="hidden space-y-4 sm:space-y-5">
+      <div class="glass-panel rounded-2xl p-3 flex flex-wrap items-center justify-between gap-3">
+        <div class="neo-well p-1 rounded-xl flex items-center gap-1 text-xs">
+          <button type="button" data-craftmode="gear" class="craft-mode-btn px-3.5 py-2 rounded-lg font-semibold transition">Equipo, Refinado &amp; Alquimia</button>
+          <button type="button" data-craftmode="mounts" class="craft-mode-btn px-3.5 py-2 rounded-lg font-semibold transition">Cría &amp; Creación de Monturas</button>
+        </div>
+        <span class="text-xs text-muted px-1">Precios obtenidos desde AODP con fallback automático.</span>
+      </div>
+
+      <div id="craft-gear-view" class="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5">
+        <div class="lg:col-span-4 glass-panel rounded-2xl p-4 sm:p-5 space-y-4">
+          <h2 class="text-sm font-semibold">Recetas</h2>
+          <div id="recipeCards" class="space-y-2.5"></div>
+          <div class="neo-well rounded-xl p-3.5 space-y-3 text-xs">
+            <div class="flex items-center justify-between">
+              <span class="text-muted">Devolución (RRR %)</span>
+              <span id="rrrLabel" class="font-mono font-bold text-brass">36.7%</span>
+            </div>
+            <select id="craftRrr" class="w-full px-3 py-2 rounded-lg bg-[#141a23] border border-[#263040]">
+              <option value="15.2">15.2% — Ciudad normal</option>
+              <option value="24.8">24.8% — Ciudad con bono</option>
+              <option value="36.7" selected>36.7% — Hideout / Bono óptimo</option>
+              <option value="53.9">53.9% — Ciudad bono + Foco</option>
+            </select>
+            <label class="flex items-center justify-between pt-1 cursor-pointer">
+              <span>Incluir Diarios (Journals)</span>
+              <input id="journalToggle" type="checkbox" checked class="accent-[#c9a66b]" />
+            </label>
+            <div class="grid grid-cols-2 gap-2.5">
+              <div>
+                <label class="block text-[11px] text-muted mb-1">Lote (uds)</label>
+                <input id="craftQty" type="number" min="1" max="5000" value="40" class="w-full px-2.5 py-1.5 rounded-lg bg-[#141a23] border border-[#263040] tabular-nums" />
+              </div>
+              <div>
+                <label class="block text-[11px] text-muted mb-1">Fee / 100 nutr.</label>
+                <input id="craftFee" type="number" min="0" max="5000" value="420" class="w-full px-2.5 py-1.5 rounded-lg bg-[#141a23] border border-[#263040] tabular-nums" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="lg:col-span-8 glass-panel rounded-2xl p-4 sm:p-5 space-y-5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 class="text-sm font-semibold">Pipeline de Producción, Foco &amp; Diarios</h2>
+              <p class="text-xs text-muted">Cálculo en vivo con AODP</p>
+            </div>
+            <span id="craftProfitBadge" class="px-3 py-1 rounded-full text-xs font-bold tabular-nums border">—</span>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-11 gap-3 items-center">
+            <div id="craftInputsNode" class="md:col-span-4 neo-well rounded-2xl p-4 space-y-2.5"></div>
+            <div class="md:col-span-3 flex flex-col items-center justify-center text-center p-3 glass-subtle rounded-2xl">
+              <div class="text-[10px] uppercase tracking-wider text-muted">Estación + RRR</div>
+              <div id="rrrRingVal" class="text-xl font-bold font-mono text-brass my-2">36.7%</div>
+              <div id="craftFeeLabel" class="text-[11px] text-muted font-mono">Fee: —</div>
+              <div id="craftFocusLabel" class="text-[11px] text-brass font-mono mt-0.5">Silver/Focus: —</div>
+            </div>
+            <div id="craftOutputNode" class="md:col-span-4 neo-pill rounded-2xl p-4 space-y-2"></div>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div class="glass-subtle rounded-xl p-3.5"><div class="text-[11px] text-muted">Costo Efectivo</div><div id="craftTotalCost" class="text-sm sm:text-base font-bold tabular-nums mt-1">—</div></div>
+            <div class="glass-subtle rounded-xl p-3.5"><div class="text-[11px] text-muted">Venta Neta</div><div id="craftTotalRevenue" class="text-sm sm:text-base font-bold tabular-nums mt-1">—</div></div>
+            <div class="glass-subtle rounded-xl p-3.5"><div class="text-[11px] text-muted">Extra Diarios</div><div id="craftJournalBonus" class="text-sm sm:text-base font-bold tabular-nums mt-1 text-brass">—</div></div>
+            <div class="glass-subtle rounded-xl p-3.5"><div class="text-[11px] text-muted">Ganancia Total</div><div id="craftNetProfit" class="text-sm sm:text-base font-bold tabular-nums mt-1">—</div></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="craft-mounts-view" class="hidden grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5">
+        <div class="lg:col-span-4 glass-panel rounded-2xl p-4 sm:p-5 space-y-4">
+          <h2 class="text-sm font-semibold">Monturas</h2>
+          <div id="mountCards" class="space-y-2.5"></div>
+          <div class="neo-well rounded-xl p-3.5 space-y-3 text-xs">
+            <div class="grid grid-cols-2 gap-1.5">
+              <button type="button" data-mflow="full" class="mount-flow-btn py-1.5 px-2 rounded-lg font-medium transition">Cría + Ensillado</button>
+              <button type="button" data-mflow="saddler" class="mount-flow-btn py-1.5 px-2 rounded-lg font-medium transition">Solo Ensillado</button>
+            </div>
+            <label class="flex items-center justify-between cursor-pointer pt-1">
+              <span>Nutrir con Foco (% cría extra)</span>
+              <input id="mountFocusToggle" type="checkbox" checked class="accent-[#c9a66b]" />
+            </label>
+            <div class="grid grid-cols-2 gap-2.5">
+              <div><label class="block text-[11px] text-muted mb-1">Cantidad</label><input id="mountQty" type="number" min="1" max="500" value="10" class="w-full px-2.5 py-1.5 rounded-lg bg-[#141a23] border border-[#263040] tabular-nums" /></div>
+              <div><label class="block text-[11px] text-muted mb-1">Fee Talabartería</label><input id="mountFee" type="number" min="0" max="5000" value="400" class="w-full px-2.5 py-1.5 rounded-lg bg-[#141a23] border border-[#263040] tabular-nums" /></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="lg:col-span-8 glass-panel rounded-2xl p-4 sm:p-5 space-y-5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 id="mountHeaderTitle" class="text-sm font-semibold">Profit en Montura</h2>
+              <p id="mountAdviceText" class="text-xs text-brass mt-0.5">—</p>
+            </div>
+            <span id="mountProfitBadge" class="px-3 py-1 rounded-full text-xs font-bold tabular-nums border">—</span>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div id="mountStep1" class="neo-well rounded-2xl p-4 space-y-2"></div>
+            <div id="mountStep2" class="glass-subtle rounded-2xl p-4 space-y-2"></div>
+            <div id="mountStep3" class="neo-pill rounded-2xl p-4 space-y-2"></div>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div class="glass-subtle rounded-xl p-3.5"><div class="text-[11px] text-muted">Costo Total</div><div id="mountTotalCost" class="text-sm sm:text-base font-bold tabular-nums mt-1">—</div></div>
+            <div class="glass-subtle rounded-xl p-3.5"><div class="text-[11px] text-muted">Venta Neta</div><div id="mountTotalRev" class="text-sm sm:text-base font-bold tabular-nums mt-1">—</div></div>
+            <div class="glass-subtle rounded-xl p-3.5"><div class="text-[11px] text-muted">Profit / Día Isla</div><div id="mountPerDay" class="text-sm sm:text-base font-bold tabular-nums mt-1 text-brass">—</div></div>
+            <div class="glass-subtle rounded-xl p-3.5"><div class="text-[11px] text-muted">Ganancia Neta</div><div id="mountNetProfit" class="text-sm sm:text-base font-bold tabular-nums mt-1">—</div></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: ORO & WATCHLIST -->
+    <section id="tab-gold" class="hidden grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5">
+      <div class="lg:col-span-8 glass-panel rounded-2xl p-4 sm:p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-sm font-semibold">Pulso del Oro (/api/v2/stats/gold.json)</h2>
+            <p id="goldSourceNote" class="text-xs text-muted">Histórico guardado en SQLite local</p>
+          </div>
+          <span id="goldSummaryLabel" class="neo-well px-3 py-1.5 rounded-xl text-xs font-mono text-brass">—</span>
+        </div>
+        <canvas id="goldChart" class="w-full h-56"></canvas>
+        <div class="neo-well rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <span class="font-medium">Conversor Silver ↔ Gold:</span>
+          <div class="flex items-center gap-2">
+            <input id="goldInputAmt" type="number" value="3750" class="w-24 sm:w-28 px-2.5 py-1.5 rounded-lg bg-[#141a23] border border-[#263040] font-mono tabular-nums" />
+            <span>Gold =</span>
+            <span id="goldConvertedSilver" class="font-mono font-bold text-brass">—</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="lg:col-span-4 glass-panel rounded-2xl p-4 sm:p-5 space-y-3">
+        <div class="flex items-center justify-between">
+          <h2 class="text-sm font-semibold">Watchlist (SQLite)</h2>
+          <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold border bg-brass-soft text-brass">Local</span>
+        </div>
+        <p class="text-xs text-muted">Pulsa "+ Alerta" en cualquier objeto para seguirlo aquí.</p>
+        <div id="watchlistContainer" class="space-y-2.5 text-xs"></div>
+      </div>
+    </section>
+
+    <!-- TAB 5: BUILDS PVP (SOLO / PEQUEÑO / MEDIO / ZVZ) -->
+    <section id="tab-builds" class="hidden space-y-4 sm:space-y-5">
+      <div class="glass-panel rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+        <div class="neo-well p-1 rounded-xl flex items-center gap-1 overflow-x-auto no-scrollbar text-xs">
+          <button type="button" data-btype="solo" class="btype-btn shrink-0 px-3 py-1.5 rounded-lg font-semibold transition">Solo (1)</button>
+          <button type="button" data-btype="small" class="btype-btn shrink-0 px-3 py-1.5 rounded-lg font-semibold transition">Grupo Chiquito (2–7)</button>
+          <button type="button" data-btype="medium" class="btype-btn shrink-0 px-3 py-1.5 rounded-lg font-semibold transition">Grupo Medio (8–20)</button>
+          <button type="button" data-btype="zvz" class="btype-btn shrink-0 px-3 py-1.5 rounded-lg font-semibold transition">Grupo Grande / ZvZ (20+)</button>
+        </div>
+        <button id="reloadBuildsBtn" type="button" class="neo-pill px-3 py-1.5 rounded-xl text-xs font-medium text-brass">Consultar Gameinfo</button>
+      </div>
+
+      <div id="buildsStatusBanner" class="hidden glass-panel rounded-2xl p-4 border text-xs"></div>
+      <div id="buildsGrid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"></div>
+    </section>
+
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,689 @@
+const CITY_COORDS = {
+  "Fort Sterling": { x: 215, y: 40, color: "#94a3b8", short: "FS" },
+  "Thetford": { x: 78, y: 78, color: "#8b7aa8", short: "TH" },
+  "Lymhurst": { x: 345, y: 125, color: "#689f7c", short: "LY" },
+  "Martlock": { x: 64, y: 165, color: "#6b8ba4", short: "ML" },
+  "Bridgewatch": { x: 215, y: 212, color: "#b59669", short: "BW" },
+  "Caerleon": { x: 205, y: 124, color: "#a66363", short: "CL" },
+  "Black Market": { x: 278, y: 102, color: "#b05c65", short: "BM" },
+  "Brecilien": { x: 356, y: 46, color: "#6b9a94", short: "BR" },
+};
+
+const SERVER_LABELS = {
+  west: "Américas (west)",
+  europe: "Europa (europe)",
+  east: "Asia (east)",
+};
+
+const state = {
+  server: "west",
+  premium: true,
+  tab: "inspector",
+  familyKey: "2H_AXE_AVALON",
+  tier: 6,
+  enchant: 2,
+  quality: 2,
+  currentItemView: null,
+  arbTier: "all",
+  arbResults: [],
+  arbSelectedId: null,
+  craftMode: "gear",
+  recipeKey: "bag_t4",
+  mountKey: "swiftclaw_t5",
+  mountFlow: "full",
+  goldPrice: 0,
+  buildType: "solo",
+};
+
+const fmt = (n) => (n === null || n === undefined ? "—" : Math.round(n).toLocaleString("es-ES"));
+
+function agePill(min) {
+  if (min === null || min === undefined) return `<span class="text-muted font-mono">—</span>`;
+  if (min <= 15) return `<span class="px-2 py-0.5 rounded-full border bg-sage-soft text-sage font-mono text-[10px]">${min}m</span>`;
+  if (min <= 60) return `<span class="px-2 py-0.5 rounded-full border bg-brass-soft text-brass font-mono text-[10px]">${min}m</span>`;
+  const hrs = Math.round(min / 60);
+  return `<span class="px-2 py-0.5 rounded-full border bg-terracotta-soft text-terracotta font-mono text-[10px]">${hrs}h</span>`;
+}
+
+function imgTag(url, alt, cls = "w-full h-full object-contain") {
+  return `<img src="${url}" alt="${alt}" class="${cls}" onerror="this.style.opacity='0.25'" />`;
+}
+
+async function apiGet(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+async function apiPost(url, body) {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+function updateTopControls() {
+  document.querySelectorAll(".server-btn").forEach((b) => {
+    const active = b.dataset.server === state.server;
+    b.className = `server-btn px-2.5 py-1.5 rounded-lg font-medium transition ${active ? "neo-pill text-white" : "text-muted"}`;
+  });
+  document.getElementById("serverLabel").textContent = SERVER_LABELS[state.server];
+  document.getElementById("premiumDot").className = `w-2 h-2 rounded-full ${state.premium ? "bg-[#c9a66b]" : "bg-zinc-500"}`;
+  document.getElementById("premiumText").textContent = state.premium ? "Premium (4%)" : "Sin Premium (8%)";
+
+  ["inspector", "arbitrage", "crafting", "gold", "builds"].forEach((t) => {
+    const el = document.getElementById(`tab-${t}`);
+    el.classList.toggle("hidden", state.tab !== t);
+    if (t !== "crafting" && t !== "builds") {
+      el.classList.toggle("grid", state.tab === t);
+    }
+  });
+  document.querySelectorAll(".tab-btn").forEach((b) => {
+    const active = b.dataset.tab === state.tab;
+    b.className = `tab-btn shrink-0 px-3 py-2 rounded-lg text-xs font-semibold transition ${active ? "neo-pill text-white" : "text-muted"}`;
+  });
+}
+
+async function loadHealth() {
+  try {
+    const data = await apiGet("/api/health");
+    document.getElementById("catalogStatusBadge").textContent = `Catálogo ES/EN: ${fmt(data.catalog_items)} ítems`;
+  } catch {
+    document.getElementById("catalogStatusBadge").textContent = "Catálogo sin conexión";
+  }
+}
+
+async function loadInspector() {
+  const tag = document.getElementById("inspLoadingTag");
+  tag.classList.remove("hidden");
+  try {
+    const params = new URLSearchParams({
+      tier: state.tier,
+      enchant: state.enchant,
+      quality: state.quality,
+      server: state.server,
+    });
+    const data = await apiGet(`/api/item/${encodeURIComponent(state.familyKey)}?${params}`);
+    state.currentItemView = data;
+    state.tier = data.item.tier;
+    state.enchant = data.item.enchant;
+
+    document.getElementById("inspIcon").innerHTML = imgTag(data.item.icon_url, data.item.name_es);
+    document.getElementById("inspTitle").textContent = data.item.name_es;
+    document.getElementById("inspSubtitle").textContent = `${data.item.name_en} · ${data.item.category}`;
+    document.getElementById("inspId").textContent = `${data.item.unique_name} · Q${data.item.quality}`;
+
+    document.getElementById("tierBtns").innerHTML = [4, 5, 6, 7, 8].map((t) => {
+      const avail = data.available_tiers.includes(t);
+      const active = state.tier === t;
+      return `<button type="button" data-tier="${t}" ${avail ? "" : "disabled"} class="py-1.5 rounded-lg text-xs font-mono transition ${
+        active ? "neo-pill text-brass font-bold" : avail ? "text-muted hover:text-white" : "opacity-25 cursor-not-allowed"
+      }">T${t}</button>`;
+    }).join("");
+    document.querySelectorAll("[data-tier]").forEach((b) => b.addEventListener("click", () => {
+      state.tier = Number(b.dataset.tier);
+      loadInspector();
+    }));
+
+    document.getElementById("enchantBtns").innerHTML = [0, 1, 2, 3, 4].map((e) => {
+      const avail = data.available_enchants.includes(e);
+      const active = state.enchant === e;
+      return `<button type="button" data-ench="${e}" ${avail ? "" : "disabled"} class="py-1.5 rounded-lg text-xs font-mono transition ${
+        active ? "neo-pill text-brass font-bold" : avail ? "text-muted hover:text-white" : "opacity-25 cursor-not-allowed"
+      }">.${e}</button>`;
+    }).join("");
+    document.querySelectorAll("[data-ench]").forEach((b) => b.addEventListener("click", () => {
+      state.enchant = Number(b.dataset.ench);
+      loadInspector();
+    }));
+
+    document.getElementById("qualityBtns").innerHTML = [1, 2, 3, 4, 5].map((q) => {
+      const active = state.quality === q;
+      return `<button type="button" data-qual="${q}" class="py-1.5 rounded-lg text-xs font-mono transition ${
+        active ? "neo-pill text-brass font-bold" : "text-muted hover:text-white"
+      }">Q${q}</button>`;
+    }).join("");
+    document.querySelectorAll("[data-qual]").forEach((b) => b.addEventListener("click", () => {
+      state.quality = Number(b.dataset.qual);
+      loadInspector();
+    }));
+
+    document.getElementById("inspBestBuy").textContent = data.best_buy ? `${fmt(data.best_buy.sell_min)} s` : "Sin ofertas";
+    document.getElementById("inspBestBuyCity").textContent = data.best_buy ? data.best_buy.city : "—";
+    document.getElementById("inspBestSell").textContent = data.best_sell ? `${fmt(data.best_sell.price)} s` : "Sin ofertas";
+    document.getElementById("inspBestSellCity").textContent = data.best_sell ? data.best_sell.city : "—";
+
+    document.getElementById("inspMarketsBody").innerHTML = data.markets.map((m) => `
+      <tr class="hover:bg-white/5 transition">
+        <td class="py-2.5 px-4 font-medium">${m.city}</td>
+        <td class="py-2.5 px-3 text-right font-mono tabular-nums">${fmt(m.sell_min)}</td>
+        <td class="py-2.5 px-3 text-right font-mono tabular-nums text-muted">${fmt(m.sell_max)}</td>
+        <td class="py-2.5 px-3 text-right font-mono tabular-nums ${m.city === "Black Market" ? "text-brass font-semibold" : ""}">${fmt(m.buy_max)}</td>
+        <td class="py-2.5 px-3 text-right font-mono tabular-nums text-muted">${m.spread_pct !== null ? m.spread_pct + "%" : "—"}</td>
+        <td class="py-2.5 px-4 text-right">${agePill(m.age_min)}</td>
+      </tr>
+    `).join("");
+
+    document.getElementById("inspMarketsMobile").innerHTML = data.markets.map((m) => `
+      <div class="p-3.5 space-y-2">
+        <div class="flex items-center justify-between"><span class="text-xs font-semibold">${m.city}</span>${agePill(m.age_min)}</div>
+        <div class="grid grid-cols-3 gap-2 text-[11px]">
+          <div class="neo-well rounded-lg p-2"><div class="text-[10px] text-muted">Sell Min</div><div class="font-mono font-semibold">${fmt(m.sell_min)}</div></div>
+          <div class="neo-well rounded-lg p-2"><div class="text-[10px] text-muted">Buy Max</div><div class="font-mono font-semibold">${fmt(m.buy_max)}</div></div>
+          <div class="neo-well rounded-lg p-2"><div class="text-[10px] text-muted">Spread</div><div class="font-mono">${m.spread_pct !== null ? m.spread_pct + "%" : "—"}</div></div>
+        </div>
+      </div>
+    `).join("");
+
+    document.getElementById("qualityMatrixBody").innerHTML = data.quality_matrix.map((row) => `
+      <tr>
+        <td class="py-2 px-2 text-left font-sans font-medium">${row.city}</td>
+        ${[1, 2, 3, 4, 5].map((q) => `<td class="py-2 px-2 ${q === state.quality ? "text-brass font-bold" : ""}">${fmt(row[`q${q}`])}</td>`).join("")}
+      </tr>
+    `).join("") || `<tr><td colspan="6" class="py-4 text-center text-muted font-sans">Sin datos de calidad recientes en AODP.</td></tr>`;
+
+    document.getElementById("inspChartCity").textContent = data.history_city;
+    if (data.history.length) {
+      drawComboChart(
+        "inspHistoryChart",
+        data.history.map((h) => h.avg_price),
+        data.history.map((h) => h.item_count),
+        data.history.map((h) => h.timestamp.slice(5)),
+        "#52b788"
+      );
+    }
+  } catch (err) {
+    document.getElementById("inspMarketsBody").innerHTML = `<tr><td colspan="6" class="p-6 text-center text-terracotta">Error consultando AODP: ${err.message}</td></tr>`;
+  } finally {
+    tag.classList.add("hidden");
+  }
+}
+
+async function loadArbitrage() {
+  document.querySelectorAll(".arb-tier-btn").forEach((b) => {
+    const active = b.dataset.arbtier === state.arbTier;
+    b.className = `arb-tier-btn px-2.5 py-1 rounded-lg font-mono transition ${active ? "neo-pill text-brass font-bold" : "text-muted"}`;
+  });
+  const maxAge = document.getElementById("arbAgeFilter").value;
+  const params = new URLSearchParams({ server: state.server, premium: state.premium, max_age: maxAge });
+  if (state.arbTier !== "all") params.set("tier", state.arbTier);
+
+  try {
+    const data = await apiGet(`/api/arbitrage?${params}`);
+    state.arbResults = data.results || [];
+    if (!state.arbResults.some((r) => r.unique_name === state.arbSelectedId)) {
+      state.arbSelectedId = state.arbResults[0] ? state.arbResults[0].unique_name : null;
+    }
+    renderArbitrageView();
+  } catch (err) {
+    document.getElementById("arbTableBody").innerHTML = `<tr><td colspan="5" class="p-6 text-center text-terracotta">${err.message}</td></tr>`;
+  }
+}
+
+function renderArbitrageView() {
+  const ops = state.arbResults;
+  document.getElementById("arbTableBody").innerHTML = ops.map((op) => {
+    const sel = op.unique_name === state.arbSelectedId;
+    return `
+      <tr data-arb="${op.unique_name}" class="cursor-pointer hover:bg-white/5 transition ${sel ? "bg-white/10" : ""}">
+        <td class="py-3 px-4"><div class="flex items-center gap-2.5"><div class="w-9 h-9 neo-well rounded-xl p-1 shrink-0">${imgTag(op.icon_url, op.name_es)}</div><div><div class="font-semibold">${op.name_es}</div><div class="text-[10px] font-mono text-muted">${op.unique_name} · ${op.weight}kg</div></div></div></td>
+        <td class="py-3 px-3"><div><span class="text-steel">${CITY_COORDS[op.buy_city]?.short || op.buy_city}</span> → <span class="text-brass">${CITY_COORDS[op.sell_city]?.short || op.sell_city}</span></div><div class="text-[10px] font-mono text-muted">${fmt(op.buy_price)} → ${fmt(op.sell_price)}</div></td>
+        <td class="py-3 px-3 text-right font-mono tabular-nums font-bold ${op.net_profit >= 0 ? "text-sage" : "text-terracotta"}">${op.net_profit >= 0 ? "+" : ""}${fmt(op.net_profit)}<div class="text-[10px] font-normal text-muted">${op.roi_pct}%</div></td>
+        <td class="py-3 px-3 text-right font-mono tabular-nums text-brass">${fmt(op.silver_per_kg)}/kg</td>
+        <td class="py-3 px-4 text-right">${agePill(op.age_min)}</td>
+      </tr>
+    `;
+  }).join("") || `<tr><td colspan="5" class="p-8 text-center text-muted">Sin rutas recientes dentro de la edad seleccionada. Prueba ampliar el filtro.</td></tr>`;
+
+  document.getElementById("arbMobileList").innerHTML = ops.map((op) => `
+    <div data-arb="${op.unique_name}" class="p-3.5 flex items-center justify-between gap-2 cursor-pointer ${op.unique_name === state.arbSelectedId ? "bg-white/10" : ""}">
+      <div class="flex items-center gap-2.5 min-w-0"><div class="w-8 h-8 neo-well rounded-lg p-0.5 shrink-0">${imgTag(op.icon_url, op.name_es)}</div><div class="min-w-0"><div class="text-xs font-semibold truncate">${op.name_es}</div><div class="text-[11px] text-muted">${op.buy_city} → ${op.sell_city}</div></div></div>
+      <div class="text-right shrink-0"><div class="text-xs font-bold font-mono text-sage">${op.net_profit >= 0 ? "+" : ""}${fmt(op.net_profit)} s</div><div class="text-[10px] text-brass font-mono">${op.roi_pct}% ROI</div></div>
+    </div>
+  `).join("");
+
+  document.querySelectorAll("[data-arb]").forEach((el) => el.addEventListener("click", () => {
+    state.arbSelectedId = el.dataset.arb;
+    renderArbitrageView();
+  }));
+
+  const active = ops.find((o) => o.unique_name === state.arbSelectedId) || ops[0];
+  if (active) {
+    document.getElementById("arbSpotlightIcon").innerHTML = imgTag(active.icon_url, active.name_es);
+    document.getElementById("arbDetailTitle").textContent = active.name_es;
+    document.getElementById("arbDetailMeta").textContent = `${fmt(active.silver_per_kg)} s/kg · Impuesto ${active.tax_pct}%`;
+    document.getElementById("roiArc").setAttribute("stroke-dashoffset", (88 - (88 * Math.min(60, Math.max(0, active.roi_pct))) / 60).toFixed(1));
+    document.getElementById("roiGaugeText").textContent = `${active.roi_pct}%`;
+    renderRoyalMap(active);
+
+    const maxP = Math.max(...active.cities.map((c) => c.sell_min || c.buy_max || 0), 1);
+    document.getElementById("citySpreadBars").innerHTML = active.cities.map((c) => {
+      const val = c.city === "Black Market" ? c.buy_max : c.sell_min;
+      const pct = Math.round(((val || 0) / maxP) * 100);
+      const color = c.city === active.buy_city ? "#6b8ba4" : c.city === active.sell_city ? "#c9a66b" : "#64748b";
+      return `<div class="text-[11px] flex items-center gap-2.5"><span class="w-24 truncate font-medium">${c.city}</span><div class="flex-1 h-2 neo-well rounded-full overflow-hidden"><div class="h-full rounded-full" style="width:${pct}%;background:${color}"></div></div><span class="w-16 text-right font-mono tabular-nums">${fmt(val)}</span>${agePill(c.age_min)}</div>`;
+    }).join("");
+  }
+}
+
+function renderRoyalMap(op) {
+  const svg = document.getElementById("royalMap");
+  const buyPos = CITY_COORDS[op.buy_city], sellPos = CITY_COORDS[op.sell_city];
+  const byCity = Object.fromEntries(op.cities.map((r) => [r.city, r]));
+  const links = [
+    ["Thetford", "Fort Sterling"], ["Fort Sterling", "Lymhurst"], ["Lymhurst", "Bridgewatch"],
+    ["Bridgewatch", "Martlock"], ["Martlock", "Thetford"], ["Caerleon", "Thetford"],
+    ["Caerleon", "Fort Sterling"], ["Caerleon", "Lymhurst"], ["Caerleon", "Bridgewatch"],
+    ["Caerleon", "Martlock"], ["Caerleon", "Black Market"],
+  ];
+  const basePaths = links.map(([a, b]) => `<line x1="${CITY_COORDS[a].x}" y1="${CITY_COORDS[a].y}" x2="${CITY_COORDS[b].x}" y2="${CITY_COORDS[b].y}" stroke="rgba(255,255,255,0.09)" stroke-width="1.2"/>`).join("");
+  let routeSvg = "";
+  if (buyPos && sellPos) {
+    const mx = (buyPos.x + sellPos.x) / 2, my = (buyPos.y + sellPos.y) / 2 - 28;
+    routeSvg = `<path d="M ${buyPos.x} ${buyPos.y} Q ${mx} ${my} ${sellPos.x} ${sellPos.y}" fill="none" stroke="rgba(201,166,107,0.22)" stroke-width="5"/><path d="M ${buyPos.x} ${buyPos.y} Q ${mx} ${my} ${sellPos.x} ${sellPos.y}" fill="none" stroke="#c9a66b" stroke-width="2" class="route-flow"/>`;
+  }
+  const nodes = Object.entries(CITY_COORDS).map(([name, pos]) => {
+    const isBuy = name === op.buy_city, isSell = name === op.sell_city, info = byCity[name];
+    const val = info ? (name === "Black Market" ? info.buy_max : info.sell_min) : null;
+    const ring = isBuy ? `<circle cx="${pos.x}" cy="${pos.y}" r="14" fill="none" stroke="#6b8ba4" stroke-width="1.8" class="node-pulse"/>`
+      : isSell ? `<circle cx="${pos.x}" cy="${pos.y}" r="14" fill="none" stroke="#c9a66b" stroke-width="1.8" class="node-pulse"/>` : "";
+    const fill = isBuy ? "#54728c" : isSell ? "#9e7f4a" : (val ? pos.color : "#52525b");
+    return `<g style="opacity:${val ? 1 : 0.42}">${ring}<circle cx="${pos.x}" cy="${pos.y}" r="${isBuy || isSell ? 11 : 8}" fill="${fill}" stroke="rgba(255,255,255,0.28)" stroke-width="1.2"/><text x="${pos.x}" y="${pos.y + 3}" text-anchor="middle" fill="#fff" font-size="7.5" font-weight="700" font-family="monospace">${pos.short}</text><text x="${pos.x}" y="${pos.y + 21}" text-anchor="middle" fill="#e4e4e7" font-size="8.5" font-weight="600">${name}</text><text x="${pos.x}" y="${pos.y + 31}" text-anchor="middle" fill="${isBuy ? "#93b4cf" : isSell ? "#c9a66b" : "#a1a1aa"}" font-size="8" font-family="monospace">${val ? fmt(val) : "—"}</text></g>`;
+  }).join("");
+  svg.innerHTML = basePaths + routeSvg + nodes;
+  document.getElementById("routeSummaryBadge").textContent = `${op.buy_city} → ${op.sell_city}`;
+}
+
+async function loadCraftingAndMounts() {
+  document.querySelectorAll(".craft-mode-btn").forEach((b) => {
+    const active = b.dataset.craftmode === state.craftMode;
+    b.className = `craft-mode-btn px-3.5 py-2 rounded-lg font-semibold transition ${active ? "neo-pill text-brass" : "text-muted"}`;
+  });
+  document.getElementById("craft-gear-view").classList.toggle("hidden", state.craftMode !== "gear");
+  document.getElementById("craft-gear-view").classList.toggle("grid", state.craftMode === "gear");
+  document.getElementById("craft-mounts-view").classList.toggle("hidden", state.craftMode !== "mounts");
+  document.getElementById("craft-mounts-view").classList.toggle("grid", state.craftMode === "mounts");
+
+  if (state.craftMode === "gear") {
+    const listData = await apiGet("/api/crafting/recipes");
+    document.getElementById("recipeCards").innerHTML = listData.recipes.map((r) => `
+      <button type="button" data-recipe="${r.key}" class="w-full text-left p-2.5 rounded-xl transition flex items-center gap-3 ${r.key === state.recipeKey ? "neo-pill border-[#c9a66b]/45" : "glass-subtle"}">
+        <span class="text-xs font-semibold flex-1">${r.name}</span>
+        <span class="text-[11px] font-mono text-muted">${r.target_city}</span>
+      </button>
+    `).join("");
+    document.querySelectorAll("button[data-recipe]").forEach((b) => b.addEventListener("click", () => {
+      state.recipeKey = b.dataset.recipe;
+      loadCraftingAndMounts();
+    }));
+
+    const rrrPct = Number(document.getElementById("craftRrr").value);
+    document.getElementById("rrrLabel").textContent = `${rrrPct}%`;
+    document.getElementById("rrrRingVal").textContent = `${rrrPct}%`;
+
+    const calc = await apiPost("/api/crafting/calculate", {
+      recipe_key: state.recipeKey,
+      server: state.server,
+      premium: state.premium,
+      rrr_pct: rrrPct,
+      qty: Number(document.getElementById("craftQty").value) || 1,
+      station_fee_per_100: Number(document.getElementById("craftFee").value) || 0,
+      use_journals: document.getElementById("journalToggle").checked,
+    });
+
+    document.getElementById("craftInputsNode").innerHTML = `
+      <div class="text-[10px] uppercase text-muted">1. Materiales</div>
+      ${calc.ingredients.map((i) => `<div class="flex items-center justify-between gap-2 text-[11px]"><div class="flex items-center gap-2 min-w-0"><div class="w-7 h-7 neo-well rounded-lg p-0.5 shrink-0">${imgTag(i.icon_url, i.name)}</div><span class="truncate">${i.qty_total}× ${i.name}</span></div><span class="font-mono shrink-0">${fmt(i.subtotal)} s</span></div>`).join("")}
+      <div class="pt-1.5 border-t border-white/10 flex justify-between text-xs font-semibold"><span>Bruto</span><span class="font-mono">${fmt(calc.summary.raw_material_cost)} s</span></div>
+    `;
+    document.getElementById("craftFeeLabel").textContent = `Estación: ${fmt(calc.summary.station_cost)} s`;
+    document.getElementById("craftFocusLabel").textContent = `~${fmt(calc.summary.silver_per_focus)} s/focus`;
+    document.getElementById("craftOutputNode").innerHTML = `
+      <div class="text-[10px] uppercase text-muted">3. Producto Final</div>
+      <div class="flex items-center gap-2.5"><div class="w-10 h-10 neo-well rounded-xl p-1 shrink-0">${imgTag(calc.recipe.icon_url, calc.recipe.name)}</div><div><div class="text-xs font-bold">${calc.summary.qty}× ${calc.recipe.name}</div><div class="text-[10px] text-muted">${calc.recipe.target_city} (${fmt(calc.recipe.output_unit_price)} s/u)</div></div></div>
+      <div class="pt-1.5 border-t border-white/10 flex justify-between text-xs font-semibold"><span>Venta neta</span><span class="font-mono text-sage">${fmt(calc.summary.net_revenue)} s</span></div>
+    `;
+    document.getElementById("craftTotalCost").textContent = `${fmt(calc.summary.total_cost)} s`;
+    document.getElementById("craftTotalRevenue").textContent = `${fmt(calc.summary.net_revenue)} s`;
+    document.getElementById("craftJournalBonus").textContent = `+${fmt(calc.summary.journal_bonus)} s`;
+    const np = document.getElementById("craftNetProfit");
+    np.textContent = `${calc.summary.net_profit >= 0 ? "+" : ""}${fmt(calc.summary.net_profit)} s`;
+    np.className = `text-sm sm:text-base font-bold tabular-nums mt-1 ${calc.summary.net_profit >= 0 ? "text-sage" : "text-terracotta"}`;
+    const badge = document.getElementById("craftProfitBadge");
+    badge.textContent = `${calc.summary.margin_pct}% margen`;
+    badge.className = `px-3 py-1 rounded-full text-xs font-bold tabular-nums border ${calc.summary.net_profit >= 0 ? "bg-sage-soft text-sage" : "bg-terracotta-soft text-terracotta"}`;
+  } else {
+    const mList = await apiGet("/api/mounts/recipes");
+    document.getElementById("mountCards").innerHTML = mList.mounts.map((m) => `
+      <button type="button" data-mount="${m.key}" class="w-full text-left p-2.5 rounded-xl transition flex items-center justify-between gap-2 ${m.key === state.mountKey ? "neo-pill border-[#c9a66b]/45" : "glass-subtle"}">
+        <span class="text-xs font-semibold truncate">${m.name}</span>
+        <span class="text-[11px] font-mono text-muted">${m.days}d</span>
+      </button>
+    `).join("");
+    document.querySelectorAll("button[data-mount]").forEach((b) => b.addEventListener("click", () => {
+      state.mountKey = b.dataset.mount;
+      loadCraftingAndMounts();
+    }));
+
+    document.querySelectorAll(".mount-flow-btn").forEach((b) => {
+      const active = b.dataset.mflow === state.mountFlow;
+      b.className = `mount-flow-btn py-1.5 px-2 rounded-lg font-medium transition ${active ? "neo-pill text-brass font-bold" : "bg-[#141a23] text-muted"}`;
+    });
+
+    const res = await apiPost("/api/mounts/calculate", {
+      mount_key: state.mountKey,
+      server: state.server,
+      premium: state.premium,
+      flow: state.mountFlow,
+      use_focus: document.getElementById("mountFocusToggle").checked,
+      qty: Number(document.getElementById("mountQty").value) || 1,
+      station_fee_per_100: Number(document.getElementById("mountFee").value) || 0,
+    });
+
+    const b = res.breeding;
+    document.getElementById("mountHeaderTitle").textContent = `${res.mount.name} (${res.summary.qty}×)`;
+    document.getElementById("mountAdviceText").textContent = b.diff_vs_grown > 0
+      ? `Criar desde cría ahorra +${fmt(b.diff_vs_grown)} s frente a comprar adulto directo.`
+      : `Comprar animal adulto ahorra +${fmt(Math.abs(b.diff_vs_grown))} s frente a criar desde cría.`;
+
+    document.getElementById("mountStep1").innerHTML = state.mountFlow === "full" ? `
+      <div class="text-[10px] uppercase text-muted">1. Pastizal / Perrera (${res.mount.days}d)</div>
+      <div class="flex items-center gap-2"><div class="w-8 h-8 neo-well rounded-lg p-0.5 shrink-0">${imgTag(b.baby_icon, b.baby_name)}</div><div class="text-xs font-semibold truncate">${res.summary.qty}× ${b.baby_name}</div></div>
+      <div class="flex items-center gap-2"><div class="w-8 h-8 neo-well rounded-lg p-0.5 shrink-0">${imgTag(b.food_icon, b.food_name)}</div><div class="text-[11px] text-muted">${b.food_qty_total}× ${b.food_name}</div></div>
+      <div class="pt-1.5 border-t border-white/10 text-[11px] flex justify-between font-semibold"><span>Cría neta (${b.offspring_rate_pct}%):</span><span class="font-mono">${fmt(b.animal_cost_total)} s</span></div>
+    ` : `
+      <div class="text-[10px] uppercase text-muted">1. Compra Animal Adulto</div>
+      <div class="flex items-center gap-2.5"><div class="w-10 h-10 neo-well rounded-xl p-1 shrink-0">${imgTag(b.grown_icon, b.grown_name)}</div><div><div class="text-xs font-semibold">${res.summary.qty}× ${b.grown_name}</div><div class="text-[11px] text-muted">${fmt(b.grown_price)} s/u</div></div></div>
+      <div class="pt-1.5 border-t border-white/10 flex justify-between text-xs font-semibold"><span>Total animal:</span><span class="font-mono">${fmt(b.animal_cost_total)} s</span></div>
+    `;
+
+    document.getElementById("mountStep2").innerHTML = `
+      <div class="text-[10px] uppercase text-muted">2. Talabartería</div>
+      ${res.saddler.materials.map((m) => `<div class="flex items-center justify-between gap-2 text-[11px]"><div class="flex items-center gap-2 min-w-0"><div class="w-7 h-7 neo-well rounded-lg p-0.5 shrink-0">${imgTag(m.icon_url, m.name)}</div><span class="truncate">${m.qty_total}× ${m.name}</span></div><span class="font-mono shrink-0">${fmt(m.subtotal)} s</span></div>`).join("")}
+      <div class="pt-1.5 border-t border-white/10 flex justify-between text-[11px]"><span>Fee estación:</span><span class="font-mono">${fmt(res.saddler.station_fee_total)} s</span></div>
+    `;
+
+    document.getElementById("mountStep3").innerHTML = `
+      <div class="text-[10px] uppercase text-muted">3. Montura Final</div>
+      <div class="flex items-center gap-2.5"><div class="w-10 h-10 neo-well rounded-xl p-1 shrink-0">${imgTag(res.mount.mount_icon, res.mount.name)}</div><div><div class="text-xs font-bold">${res.summary.qty}× ${res.mount.name}</div><div class="text-[11px] text-muted">${res.mount.sell_city} (${fmt(res.mount.sell_price)} s/u)</div></div></div>
+      <div class="pt-1.5 border-t border-white/10 flex justify-between text-xs font-semibold"><span>Venta Neta:</span><span class="font-mono text-sage">${fmt(res.summary.net_revenue)} s</span></div>
+    `;
+
+    document.getElementById("mountTotalCost").textContent = `${fmt(res.summary.total_cost)} s`;
+    document.getElementById("mountTotalRev").textContent = `${fmt(res.summary.net_revenue)} s`;
+    document.getElementById("mountPerDay").textContent = `${res.summary.profit_per_day >= 0 ? "+" : ""}${fmt(res.summary.profit_per_day)} s/d`;
+    const mnp = document.getElementById("mountNetProfit");
+    mnp.textContent = `${res.summary.net_profit >= 0 ? "+" : ""}${fmt(res.summary.net_profit)} s`;
+    mnp.className = `text-sm sm:text-base font-bold tabular-nums mt-1 ${res.summary.net_profit >= 0 ? "text-sage" : "text-terracotta"}`;
+    const mb = document.getElementById("mountProfitBadge");
+    mb.textContent = `${res.summary.roi_pct}% ROI`;
+    mb.className = `px-3 py-1 rounded-full text-xs font-bold tabular-nums border ${res.summary.net_profit >= 0 ? "bg-sage-soft text-sage" : "bg-terracotta-soft text-terracotta"}`;
+  }
+}
+
+async function loadGoldAndWatchlist() {
+  try {
+    const g = await apiGet(`/api/gold?server=${state.server}`);
+    state.goldPrice = g.current_price || 0;
+    document.getElementById("miniGold").textContent = state.goldPrice ? `${fmt(state.goldPrice)} s` : "—";
+    document.getElementById("goldSummaryLabel").textContent = `Actual: ${fmt(state.goldPrice)} s (${g.diff_pct >= 0 ? "+" : ""}${g.diff_pct}%)`;
+    document.getElementById("goldSourceNote").textContent = `Fuente: ${g.source === "live" ? "AODP en vivo" : g.source === "cache" ? "Caché local" : "Respaldo SQLite"}`;
+    updateGoldConverter();
+    if (state.tab === "gold" && g.points.length) {
+      drawComboChart("goldChart", g.points.map((p) => p.price), null, g.points.map((p) => p.timestamp.slice(5, 10)), "#c9a66b");
+    }
+  } catch {
+    document.getElementById("miniGold").textContent = "—";
+  }
+
+  try {
+    const w = await apiGet(`/api/watchlist?server=${state.server}`);
+    document.getElementById("watchlistContainer").innerHTML = w.items.map((item) => `
+      <div class="neo-well rounded-xl p-3 flex items-center justify-between gap-2">
+        <div class="min-w-0">
+          <div class="font-semibold truncate">${item.item_name}</div>
+          <div class="text-[11px] text-muted truncate">${item.city} · Actual: ${fmt(item.current_price)} s / Obj: ${fmt(item.target_price)} s</div>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <span class="px-2 py-0.5 rounded-full border text-[10px] font-semibold ${item.triggered ? "bg-sage-soft text-sage" : "bg-[#141a23] text-muted"}">${item.triggered ? "Activa" : "Vigilando"}</span>
+          <button type="button" data-delwatch="${item.id}" class="text-muted hover:text-terracotta px-1">✕</button>
+        </div>
+      </div>
+    `).join("") || `<div class="text-muted text-xs py-4 text-center">Sin alertas guardadas todavía.</div>`;
+
+    document.querySelectorAll("[data-delwatch]").forEach((b) => b.addEventListener("click", async () => {
+      await fetch(`/api/watchlist/${b.dataset.delwatch}`, { method: "DELETE" });
+      loadGoldAndWatchlist();
+    }));
+  } catch {
+    // silencioso si watchlist falla
+  }
+}
+
+function updateGoldConverter() {
+  const amt = Number(document.getElementById("goldInputAmt").value) || 0;
+  document.getElementById("goldConvertedSilver").textContent = `${fmt(amt * state.goldPrice)} Silver`;
+}
+
+async function loadBuilds() {
+  document.querySelectorAll(".btype-btn").forEach((b) => {
+    const active = b.dataset.btype === state.buildType;
+    b.className = `btype-btn shrink-0 px-3 py-1.5 rounded-lg font-semibold transition ${active ? "neo-pill text-brass" : "text-muted"}`;
+  });
+
+  const banner = document.getElementById("buildsStatusBanner");
+  const grid = document.getElementById("buildsGrid");
+  grid.innerHTML = `<div class="col-span-full text-center text-xs text-muted py-8">Consultando builds en Gameinfo...</div>`;
+
+  try {
+    const data = await apiGet(`/api/builds?server=${state.server}&content_type=${state.buildType}`);
+    if (data.message) {
+      banner.classList.remove("hidden");
+      banner.className = `glass-panel rounded-2xl p-4 border text-xs ${data.status === "unavailable" ? "bg-terracotta-soft text-terracotta" : "bg-brass-soft text-brass"}`;
+      banner.textContent = data.message;
+    } else {
+      banner.classList.add("hidden");
+    }
+
+    if (!data.builds || !data.builds.length) {
+      grid.innerHTML = `<div class="col-span-full glass-panel rounded-2xl p-8 text-center text-xs text-muted">${data.status === "unavailable" ? "Sin conexión con Gameinfo y sin caché previa para este modo." : "No hubo suficientes eventos recientes en este rango; intenta de nuevo en unos segundos."}</div>`;
+      return;
+    }
+
+    grid.innerHTML = data.builds.map((b) => `
+      <div class="glass-panel rounded-2xl p-4 space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <div class="w-10 h-10 neo-well rounded-xl p-1 shrink-0">${imgTag(b.weapon_icon, b.weapon_id)}</div>
+            <div class="min-w-0"><div class="text-xs font-bold truncate">${b.weapon_id}</div><div class="text-[11px] text-muted">Ej: ${b.sample_player} · IP ${b.avg_ip}</div></div>
+          </div>
+          <span class="px-2 py-0.5 rounded-full bg-sage-soft border text-sage text-[10px] font-mono">${b.kills} kills</span>
+        </div>
+        <div class="flex flex-wrap gap-1.5">
+          ${Object.entries(b.slot_icons || {}).map(([slot, url]) => `<div title="${slot}" class="w-8 h-8 neo-well rounded-lg p-0.5">${imgTag(url, slot)}</div>`).join("")}
+        </div>
+      </div>
+    `).join("");
+  } catch (err) {
+    banner.classList.remove("hidden");
+    banner.className = "glass-panel rounded-2xl p-4 border text-xs bg-terracotta-soft text-terracotta";
+    banner.textContent = `No se pudo consultar la API de PvP: ${err.message}`;
+    grid.innerHTML = "";
+  }
+}
+
+function drawComboChart(canvasId, values, volumes, labels, accent = "#52b788") {
+  const canvas = document.getElementById(canvasId);
+  if (!canvas || !values.length) return;
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  canvas.width = rect.width * dpr;
+  canvas.height = rect.height * dpr;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(dpr, dpr);
+
+  const w = rect.width, h = rect.height, pad = { top: 14, right: 12, bottom: 24, left: 54 };
+  const min = Math.min(...values) * 0.96, max = Math.max(...values) * 1.03, span = max - min || 1;
+  ctx.clearRect(0, 0, w, h);
+  ctx.font = "10px monospace";
+  ctx.strokeStyle = "rgba(255,255,255,0.08)";
+
+  for (let i = 0; i <= 3; i++) {
+    const y = pad.top + ((h - pad.top - pad.bottom) * i) / 3, val = max - (span * i) / 3;
+    ctx.beginPath(); ctx.moveTo(pad.left, y); ctx.lineTo(w - pad.right, y); ctx.stroke();
+    ctx.fillStyle = "#8b98a9"; ctx.textAlign = "right"; ctx.fillText(fmt(val), pad.left - 6, y + 3);
+  }
+  const pts = values.map((v, i) => ({
+    x: pad.left + ((w - pad.left - pad.right) * i) / Math.max(1, values.length - 1),
+    y: pad.top + (1 - (v - min) / span) * (h - pad.top - pad.bottom),
+  }));
+  if (volumes && volumes.length) {
+    const maxV = Math.max(...volumes, 1);
+    pts.forEach((p, i) => {
+      const bh = (volumes[i] / maxV) * ((h - pad.top - pad.bottom) * 0.34);
+      ctx.fillStyle = "rgba(148,163,184,0.22)";
+      ctx.fillRect(p.x - 5, h - pad.bottom - bh, 10, bh);
+    });
+  }
+  ctx.beginPath();
+  pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+  ctx.strokeStyle = accent; ctx.lineWidth = 2.2; ctx.stroke();
+
+  ctx.textAlign = "center";
+  pts.forEach((p, i) => {
+    ctx.beginPath(); ctx.arc(p.x, p.y, 2.8, 0, Math.PI * 2); ctx.fillStyle = accent; ctx.fill();
+    if (labels[i] && (values.length <= 10 || i % Math.ceil(values.length / 8) === 0 || i === values.length - 1)) {
+      ctx.fillStyle = "#8b98a9"; ctx.fillText(labels[i], p.x, h - 6);
+    }
+  });
+}
+
+// Buscador Bilingüe con Debounce
+let searchTimer = null;
+const globalSearch = document.getElementById("globalSearch");
+const clearBtn = document.getElementById("clearSearchBtn");
+const dropdown = document.getElementById("searchDropdown");
+
+globalSearch.addEventListener("input", () => {
+  const q = globalSearch.value.trim();
+  clearBtn.classList.toggle("hidden", !q);
+  clearTimeout(searchTimer);
+  if (!q) { dropdown.classList.add("hidden"); return; }
+
+  searchTimer = setTimeout(async () => {
+    try {
+      const data = await apiGet(`/api/search?q=${encodeURIComponent(q)}&limit=15`);
+      dropdown.innerHTML = data.results.length ? data.results.map((r) => `
+        <button type="button" data-pick="${r.family_key}" class="w-full text-left px-3 py-2 rounded-xl hover:bg-white/10 flex items-center justify-between gap-3 transition">
+          <div class="min-w-0">
+            <div class="text-xs font-semibold truncate">${r.name_es} <span class="text-muted font-normal">/ ${r.name_en}</span></div>
+            <div class="text-[10px] text-muted">${r.category} · Tiers: ${r.tiers.map((t) => "T" + t).join(", ")}</div>
+          </div>
+          <span class="text-xs font-mono text-brass shrink-0">Elegir →</span>
+        </button>
+      `).join("") : `<div class="p-3 text-xs text-muted">Sin resultados para "${q}".</div>`;
+      dropdown.classList.remove("hidden");
+      dropdown.querySelectorAll("[data-pick]").forEach((b) => b.addEventListener("click", () => {
+        state.familyKey = b.dataset.pick;
+        state.tab = "inspector";
+        dropdown.classList.add("hidden");
+        globalSearch.value = "";
+        clearBtn.classList.add("hidden");
+        updateTopControls();
+        loadInspector();
+      }));
+    } catch {
+      dropdown.classList.add("hidden");
+    }
+  }, 220);
+});
+
+clearBtn.addEventListener("click", () => { globalSearch.value = ""; clearBtn.classList.add("hidden"); dropdown.classList.add("hidden"); });
+document.addEventListener("click", (e) => { if (!globalSearch.contains(e.target) && !dropdown.contains(e.target)) dropdown.classList.add("hidden"); });
+
+document.querySelectorAll(".quick-pick").forEach((b) => b.addEventListener("click", () => {
+  state.familyKey = b.dataset.quick;
+  state.tier = Number(b.dataset.tier);
+  state.enchant = Number(b.dataset.ench);
+  state.tab = "inspector";
+  updateTopControls();
+  loadInspector();
+}));
+
+document.querySelectorAll(".server-btn").forEach((b) => b.addEventListener("click", () => {
+  state.server = b.dataset.server;
+  refreshActiveTab();
+}));
+
+document.querySelectorAll(".tab-btn").forEach((b) => b.addEventListener("click", () => {
+  state.tab = b.dataset.tab;
+  refreshActiveTab();
+}));
+
+document.getElementById("premiumBtn").addEventListener("click", () => {
+  state.premium = !state.premium;
+  refreshActiveTab();
+});
+
+document.getElementById("syncCatalogBtn").addEventListener("click", async () => {
+  document.getElementById("catalogStatusBadge").textContent = "Sincronizando catálogo...";
+  await apiPost("/api/catalog/sync", {});
+  await loadHealth();
+});
+
+document.getElementById("addWatchBtn").addEventListener("click", async () => {
+  if (!state.currentItemView) return;
+  const it = state.currentItemView.item;
+  const target = state.currentItemView.best_buy ? state.currentItemView.best_buy.sell_min : 1000;
+  const city = state.currentItemView.best_buy ? state.currentItemView.best_buy.city : "Caerleon";
+  await apiPost("/api/watchlist", {
+    server: state.server,
+    item_id: it.unique_name,
+    item_name: it.name_es,
+    city,
+    condition: "below",
+    target_price: target,
+  });
+  state.tab = "gold";
+  refreshActiveTab();
+});
+
+document.querySelectorAll(".arb-tier-btn").forEach((b) => b.addEventListener("click", () => { state.arbTier = b.dataset.arbtier; loadArbitrage(); }));
+document.getElementById("arbAgeFilter").addEventListener("change", loadArbitrage);
+document.querySelectorAll(".craft-mode-btn").forEach((b) => b.addEventListener("click", () => { state.craftMode = b.dataset.craftmode; loadCraftingAndMounts(); }));
+document.querySelectorAll(".mount-flow-btn").forEach((b) => b.addEventListener("click", () => { state.mountFlow = b.dataset.mflow; loadCraftingAndMounts(); }));
+["craftRrr", "craftQty", "craftFee", "journalToggle", "mountFocusToggle", "mountQty", "mountFee"].forEach((id) => {
+  document.getElementById(id).addEventListener("change", loadCraftingAndMounts);
+});
+document.getElementById("goldInputAmt").addEventListener("input", updateGoldConverter);
+document.querySelectorAll(".btype-btn").forEach((b) => b.addEventListener("click", () => { state.buildType = b.dataset.btype; loadBuilds(); }));
+document.getElementById("reloadBuildsBtn").addEventListener("click", loadBuilds);
+document.getElementById("refreshBtn").addEventListener("click", () => {
+  const icon = document.getElementById("refreshSpin");
+  icon.style.transform = "rotate(360deg)";
+  setTimeout(() => { icon.style.transform = ""; }, 500);
+  refreshActiveTab();
+});
+
+function refreshActiveTab() {
+  updateTopControls();
+  loadGoldAndWatchlist();
+  if (state.tab === "inspector") loadInspector();
+  else if (state.tab === "arbitrage") loadArbitrage();
+  else if (state.tab === "crafting") loadCraftingAndMounts();
+  else if (state.tab === "builds") loadBuilds();
+}
+
+window.addEventListener("resize", () => {
+  if (state.tab === "inspector" && state.currentItemView?.history?.length) {
+    const h = state.currentItemView.history;
+    drawComboChart("inspHistoryChart", h.map((x) => x.avg_price), h.map((x) => x.item_count), h.map((x) => x.timestamp.slice(5)), "#52b788");
+  }
+});
+
+loadHealth();
+refreshActiveTab();
