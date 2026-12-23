@@ -8,6 +8,7 @@ import socket
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -23,7 +24,10 @@ async def lifespan(_app: FastAPI):
     """Inicializa SQLite y carga el catálogo bilingüe ES/EN al arrancar."""
     db.init_db()
     await clients.ensure_catalog_loaded(force=False)
-    yield
+    try:
+        yield
+    finally:
+        await clients.close_http_client()
 
 
 app = FastAPI(
@@ -32,6 +36,7 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+app.add_middleware(GZipMiddleware, minimum_size=500)
 
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")

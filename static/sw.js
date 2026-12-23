@@ -1,9 +1,10 @@
-const CACHE_NAME = "albion-suite-shell-v1";
+const SHELL_CACHE = "albion-suite-shell-v2";
+const ICON_CACHE = "albion-icons-v1";
 const SHELL_ASSETS = ["/", "/static/index.html", "/static/app.js", "/static/manifest.json", "/static/icon.svg"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_ASSETS)).catch(() => {})
+    caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL_ASSETS)).catch(() => {})
   );
   self.skipWaiting();
 });
@@ -11,7 +12,11 @@ self.addEventListener("install", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      Promise.all(
+        keys
+          .filter((k) => k !== SHELL_CACHE && k !== ICON_CACHE)
+          .map((k) => caches.delete(k))
+      )
     )
   );
   self.clients.claim();
@@ -22,7 +27,34 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname.startsWith("/api/")) {
     return;
   }
-  event.respondWith(
-    fetch(event.request).catch(() => caches.match(event.request))
-  );
+
+  // Cache-first para sprites inmutables de render.albiononline.com
+  if (url.hostname === "render.albiononline.com") {
+    event.respondWith(
+      caches.open(ICON_CACHE).then(async (cache) => {
+        const hit = await cache.match(event.request);
+        if (hit) return hit;
+        const resp = await fetch(event.request);
+        if (resp.ok) cache.put(event.request, resp.clone()).catch(() => {});
+        return resp;
+      })
+    );
+    return;
+  }
+
+  // Stale-while-revalidate para el shell local y Tailwind CDN
+  if (url.origin === self.location.origin || url.hostname === "cdn.tailwindcss.com") {
+    event.respondWith(
+      caches.open(SHELL_CACHE).then(async (cache) => {
+        const cached = await cache.match(event.request);
+        const networkPromise = fetch(event.request)
+          .then((resp) => {
+            if (resp.ok) cache.put(event.request, resp.clone()).catch(() => {});
+            return resp;
+          })
+          .catch(() => cached);
+        return cached || networkPromise;
+      })
+    );
+  }
 });

@@ -32,6 +32,11 @@ const state = {
   mountKey: "swiftclaw_t5",
   mountFlow: "full",
   goldPrice: 0,
+  goldLoadedServer: null,
+  goldLoadedAt: 0,
+  craftRecipes: null,
+  mountRecipes: null,
+  lastWidth: window.innerWidth,
   buildType: "solo",
 };
 
@@ -46,7 +51,7 @@ function agePill(min) {
 }
 
 function imgTag(url, alt, cls = "w-full h-full object-contain") {
-  return `<img src="${url}" alt="${alt}" class="${cls}" onerror="this.style.opacity='0.25'" />`;
+  return `<img src="${url}" alt="${alt}" loading="lazy" decoding="async" class="${cls}" onerror="this.style.opacity='0.25'" />`;
 }
 
 async function apiGet(url) {
@@ -308,8 +313,10 @@ async function loadCraftingAndMounts() {
   document.getElementById("craft-mounts-view").classList.toggle("grid", state.craftMode === "mounts");
 
   if (state.craftMode === "gear") {
-    const listData = await apiGet("/api/crafting/recipes");
-    document.getElementById("recipeCards").innerHTML = listData.recipes.map((r) => `
+    if (!state.craftRecipes) {
+      state.craftRecipes = (await apiGet("/api/crafting/recipes")).recipes;
+    }
+    document.getElementById("recipeCards").innerHTML = state.craftRecipes.map((r) => `
       <button type="button" data-recipe="${r.key}" class="w-full text-left p-2.5 rounded-xl transition flex items-center gap-3 ${r.key === state.recipeKey ? "neo-pill border-[#c9a66b]/45" : "glass-subtle"}">
         <span class="text-xs font-semibold flex-1">${r.name}</span>
         <span class="text-[11px] font-mono text-muted">${r.target_city}</span>
@@ -356,8 +363,10 @@ async function loadCraftingAndMounts() {
     badge.textContent = `${calc.summary.margin_pct}% margen`;
     badge.className = `px-3 py-1 rounded-full text-xs font-bold tabular-nums border ${calc.summary.net_profit >= 0 ? "bg-sage-soft text-sage" : "bg-terracotta-soft text-terracotta"}`;
   } else {
-    const mList = await apiGet("/api/mounts/recipes");
-    document.getElementById("mountCards").innerHTML = mList.mounts.map((m) => `
+    if (!state.mountRecipes) {
+      state.mountRecipes = (await apiGet("/api/mounts/recipes")).mounts;
+    }
+    document.getElementById("mountCards").innerHTML = state.mountRecipes.map((m) => `
       <button type="button" data-mount="${m.key}" class="w-full text-left p-2.5 rounded-xl transition flex items-center justify-between gap-2 ${m.key === state.mountKey ? "neo-pill border-[#c9a66b]/45" : "glass-subtle"}">
         <span class="text-xs font-semibold truncate">${m.name}</span>
         <span class="text-[11px] font-mono text-muted">${m.days}d</span>
@@ -428,6 +437,8 @@ async function loadGoldAndWatchlist() {
   try {
     const g = await apiGet(`/api/gold?server=${state.server}`);
     state.goldPrice = g.current_price || 0;
+    state.goldLoadedServer = state.server;
+    state.goldLoadedAt = Date.now();
     document.getElementById("miniGold").textContent = state.goldPrice ? `${fmt(state.goldPrice)} s` : "—";
     document.getElementById("goldSummaryLabel").textContent = `Actual: ${fmt(state.goldPrice)} s (${g.diff_pct >= 0 ? "+" : ""}${g.diff_pct}%)`;
     document.getElementById("goldSourceNote").textContent = `Fuente: ${g.source === "live" ? "AODP en vivo" : g.source === "cache" ? "Caché local" : "Respaldo SQLite"}`;
@@ -666,23 +677,34 @@ document.getElementById("refreshBtn").addEventListener("click", () => {
   const icon = document.getElementById("refreshSpin");
   icon.style.transform = "rotate(360deg)";
   setTimeout(() => { icon.style.transform = ""; }, 500);
-  refreshActiveTab();
+  refreshActiveTab({ forceGold: true });
 });
 
-function refreshActiveTab() {
+function refreshActiveTab({ forceGold = false } = {}) {
   updateTopControls();
-  loadGoldAndWatchlist();
+  const goldStale = state.goldLoadedServer !== state.server || (Date.now() - state.goldLoadedAt > 60000);
+  if (forceGold || state.tab === "gold" || goldStale) {
+    loadGoldAndWatchlist();
+  }
   if (state.tab === "inspector") loadInspector();
   else if (state.tab === "arbitrage") loadArbitrage();
   else if (state.tab === "crafting") loadCraftingAndMounts();
   else if (state.tab === "builds") loadBuilds();
 }
 
+let resizeTimer = null;
 window.addEventListener("resize", () => {
-  if (state.tab === "inspector" && state.currentItemView?.history?.length) {
-    const h = state.currentItemView.history;
-    drawComboChart("inspHistoryChart", h.map((x) => x.avg_price), h.map((x) => x.item_count), h.map((x) => x.timestamp.slice(5)), "#52b788");
-  }
+  if (window.innerWidth === state.lastWidth) return;
+  state.lastWidth = window.innerWidth;
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    requestAnimationFrame(() => {
+      if (state.tab === "inspector" && state.currentItemView?.history?.length) {
+        const h = state.currentItemView.history;
+        drawComboChart("inspHistoryChart", h.map((x) => x.avg_price), h.map((x) => x.item_count), h.map((x) => x.timestamp.slice(5)), "#52b788");
+      }
+    });
+  }, 120);
 });
 
 const wifiModal = document.getElementById("wifiModal");

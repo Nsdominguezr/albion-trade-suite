@@ -1,4 +1,4 @@
-"""Lanzador de escritorio nativo (PyWebView) con soporte para apps Chromium (--app) y navegador."""
+"""Lanzador de escritorio optimizado: Chromium/Brave --app con GPU en Linux Wayland y PyWebView."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -13,6 +14,7 @@ import webbrowser
 
 import uvicorn
 
+from app import db
 from app.main import app
 
 
@@ -49,22 +51,72 @@ def wait_until_ready(port: int, timeout_s: float = 8.0) -> None:
         time.sleep(0.15)
 
 
-def launch_browser_app_mode(url: str) -> subprocess.Popen | None:
-    """Abre la URL como ventana independiente sin pestañas usando Brave/Chrome/Chromium."""
-    for browser in ("brave", "brave-browser", "google-chrome", "chromium", "chromium-browser", "microsoft-edge"):
+def _find_chromium_binary() -> str | None:
+    """Busca Brave, Chrome, Chromium o Edge en PATH y rutas estándar de Windows."""
+    candidates = ("brave", "brave-browser", "google-chrome", "chromium", "chromium-browser", "msedge", "chrome")
+    for browser in candidates:
         binary = shutil.which(browser)
         if binary:
-            return subprocess.Popen(
-                [
-                    binary,
-                    f"--app={url}",
-                    "--class=albion-trade-suite",
-                    "--ozone-platform-hint=auto",
-                ],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            return binary
+
+    if sys.platform.startswith("win"):
+        win_roots = [
+            os.environ.get("ProgramFiles", r"C:\Program Files"),
+            os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+            os.environ.get("LocalAppData", ""),
+        ]
+        win_rel_paths = (
+            r"BraveSoftware\Brave-Browser\Application\brave.exe",
+            r"Google\Chrome\Application\chrome.exe",
+            r"Microsoft\Edge\Application\msedge.exe",
+        )
+        for root in win_roots:
+            if not root:
+                continue
+            for rel in win_rel_paths:
+                full = os.path.join(root, rel)
+                if os.path.isfile(full):
+                    return full
     return None
+
+
+def launch_browser_app_mode(url: str) -> subprocess.Popen | None:
+    """Abre la URL en ventana aislada acelerada por GPU con perfil propio."""
+    binary = _find_chromium_binary()
+    if not binary:
+        return None
+
+    profile_dir = db.get_data_dir() / "app_profile"
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    args = [
+        binary,
+        f"--app={url}",
+        f"--user-data-dir={profile_dir}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--class=albion-trade-suite",
+    ]
+    if sys.platform.startswith("linux"):
+        args.append("--ozone-platform-hint=auto")
+    return subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def launch_pywebview(url: str) -> bool:
+    """Abre la app en ventana nativa PyWebView; devuelve False si no está disponible."""
+    try:
+        import webview  # type: ignore
+
+        webview.create_window(
+            "Albion Trade Suite",
+            url,
+            width=1280,
+            height=820,
+            min_size=(380, 620),
+        )
+        webview.start()
+        return True
+    except Exception:
+        return False
 
 
 def main() -> None:
@@ -79,24 +131,20 @@ def main() -> None:
 
     local_url = f"http://127.0.0.1:{port}"
 
-    # En Wayland (ej. CachyOS + Niri), WebKitGTK puede necesitar desactivar DMABUF si falla el GPU driver
-    if os.environ.get("WAYLAND_DISPLAY") and "WEBKIT_DISABLE_DMABUF_RENDERER" not in os.environ:
-        os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
+    # En Linux (especialmente Wayland/Niri), Brave/Chromium --app ofrece aceleración GPU real y scroll fluido
+    if sys.platform.startswith("linux") and "--pywebview" not in sys.argv:
+        proc = launch_browser_app_mode(local_url)
+        if proc is not None:
+            try:
+                proc.wait()
+                return
+            except KeyboardInterrupt:
+                proc.terminate()
+                return
 
-    try:
-        import webview  # type: ignore
-
-        webview.create_window(
-            "Albion Trade Suite",
-            local_url,
-            width=1280,
-            height=820,
-            min_size=(380, 620),
-        )
-        webview.start()
+    # En Windows/macOS (o fallback en Linux), usar PyWebView nativo
+    if launch_pywebview(local_url):
         return
-    except Exception:
-        pass
 
     proc = launch_browser_app_mode(local_url)
     if proc is not None:

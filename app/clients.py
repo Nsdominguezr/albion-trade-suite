@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import re
 from typing import Any
@@ -35,6 +36,28 @@ DEFAULT_HEADERS = {
 
 _UNIQUE_NAME_RE = re.compile(r"^T([1-8])_(.+?)(?:_LEVEL([1-4]))?(?:@([1-4]))?$")
 _IGNORED_PREFIXES = ("UNIQUE_UNLOCK_", "VANITY_", "AVATAR_", "QUESTITEM_", "DEBUG_")
+_http_client: httpx.AsyncClient | None = None
+
+
+def get_http_client() -> httpx.AsyncClient:
+    """Reutiliza un pool HTTP/TLS keep-alive para reducir latencia en peticiones repetidas."""
+    global _http_client
+    if _http_client is None or _http_client.is_closed:
+        _http_client = httpx.AsyncClient(
+            headers=DEFAULT_HEADERS,
+            timeout=12.0,
+            follow_redirects=True,
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+        )
+    return _http_client
+
+
+async def close_http_client() -> None:
+    """Cierra ordenadamente el pool HTTP al apagar el servidor."""
+    global _http_client
+    if _http_client is not None and not _http_client.is_closed:
+        await _http_client.aclose()
+    _http_client = None
 
 
 class GameinfoUnavailableError(RuntimeError):
@@ -117,10 +140,10 @@ async def ensure_catalog_loaded(force: bool = False) -> dict[str, Any]:
         return {"status": "cached", "count": existing}
 
     try:
-        async with httpx.AsyncClient(headers=DEFAULT_HEADERS, timeout=25.0, follow_redirects=True) as client:
-            resp = await client.get(AO_BIN_ITEMS_URL)
-            resp.raise_for_status()
-            raw_items = resp.json()
+        client = get_http_client()
+        resp = await client.get(AO_BIN_ITEMS_URL, timeout=25.0)
+        resp.raise_for_status()
+        raw_items = resp.json()
     except Exception as exc:
         if existing == 0:
             _seed_fallback_catalog()
@@ -150,6 +173,8 @@ async def ensure_catalog_loaded(force: bool = False) -> dict[str, Any]:
         desc_en = (descs.get("EN-US") or "") if isinstance(descs, dict) else ""
         rows.append((uname, family_key, tier, enchant, name_es, name_en, infer_category(family_key), desc_es, desc_en))
 
+    del raw_items, resp
+    gc.collect()
     db.upsert_items_bulk(rows)
     data_file = db.get_data_dir() / "catalog_meta.json"
     data_file.write_text(json.dumps({"count": len(rows)}), encoding="utf-8")
@@ -206,28 +231,28 @@ async def fetch_aodp_prices(
         return results
 
     base = AODP_SERVERS[srv]
-    async with httpx.AsyncClient(headers=DEFAULT_HEADERS, timeout=12.0) as client:
-        for batch in _chunk_item_ids(missing_ids):
-            encoded_items = ",".join(quote(x, safe="@") for x in batch)
-            params: dict[str, str] = {}
-            if loc_str:
-                params["locations"] = loc_str
-            if qual_str:
-                params["qualities"] = qual_str
-            url = f"{base}/api/v2/stats/prices/{encoded_items}.json"
-            resp = await client.get(url, params=params)
-            resp.raise_for_status()
-            payload = resp.json()
+    client = get_http_client()
+    for batch in _chunk_item_ids(missing_ids):
+        encoded_items = ",".join(quote(x, safe="@") for x in batch)
+        params: dict[str, str] = {}
+        if loc_str:
+            params["locations"] = loc_str
+        if qual_str:
+            params["qualities"] = qual_str
+        url = f"{base}/api/v2/stats/prices/{encoded_items}.json"
+        resp = await client.get(url, params=params, timeout=12.0)
+        resp.raise_for_status()
+        payload = resp.json()
 
-            grouped: dict[str, list[dict[str, Any]]] = {x: [] for x in batch}
-            for row in payload:
-                iid = row.get("item_id")
-                if iid in grouped:
-                    grouped[iid].append(row)
-            for iid, rows in grouped.items():
-                ck = f"prices:{srv}:{iid}:{loc_str}:{qual_str}"
-                db.set_cached_json("price_cache", ck, rows, server=srv)
-            results.extend(payload)
+        grouped: dict[str, list[dict[str, Any]]] = {x: [] for x in batch}
+        for row in payload:
+            iid = row.get("item_id")
+            if iid in grouped:
+                grouped[iid].append(row)
+        for iid, rows in grouped.items():
+            ck = f"prices:{srv}:{iid}:{loc_str}:{qual_str}"
+            db.set_cached_json("price_cache", ck, rows, server=srv)
+        results.extend(payload)
 
     return results
 
@@ -252,10 +277,10 @@ async def fetch_aodp_history(
     if loc_str:
         params["locations"] = loc_str
 
-    async with httpx.AsyncClient(headers=DEFAULT_HEADERS, timeout=12.0) as client:
-        resp = await client.get(url, params=params)
-        resp.raise_for_status()
-        data = resp.json()
+    client = get_http_client()
+    resp = await client.get(url, params=params, timeout=12.0)
+    resp.raise_for_status()
+    data = resp.json()
 
     db.set_cached_json("history_cache", ck, data, server=srv)
     return data
@@ -271,10 +296,10 @@ async def fetch_aodp_gold(server: str, count: int = 48, ttl_seconds: int = 300) 
 
     url = f"{AODP_SERVERS[srv]}/api/v2/stats/gold.json"
     try:
-        async with httpx.AsyncClient(headers=DEFAULT_HEADERS, timeout=10.0) as client:
-            resp = await client.get(url, params={"count": count})
-            resp.raise_for_status()
-            data = resp.json()
+        client = get_http_client()
+        resp = await client.get(url, params={"count": count}, timeout=10.0)
+        resp.raise_for_status()
+        data = resp.json()
         db.save_gold_points(srv, data)
         db.set_cached_json("generic_cache", ck, data)
         return {"source": "live", "points": data}
@@ -292,10 +317,10 @@ async def fetch_openalbion_list(resource: str, tier: int | None = None, ttl_seco
 
     params = {"tier": tier} if tier else {}
     url = f"{OPENALBION_BASE}/{resource}"
-    async with httpx.AsyncClient(headers=DEFAULT_HEADERS, timeout=10.0) as client:
-        resp = await client.get(url, params=params)
-        resp.raise_for_status()
-        raw = resp.json()
+    client = get_http_client()
+    resp = await client.get(url, params=params, timeout=10.0)
+    resp.raise_for_status()
+    raw = resp.json()
     items = raw.get("data", raw) if isinstance(raw, dict) else raw
     db.set_cached_json("generic_cache", ck, items)
     return items
@@ -306,11 +331,11 @@ async def fetch_gameinfo_events(server: str, limit: int = 51, offset: int = 0) -
     srv = validate_server(server)
     url = f"{GAMEINFO_SERVERS[srv]}/events"
     try:
-        async with httpx.AsyncClient(headers=DEFAULT_HEADERS, timeout=5.0) as client:
-            resp = await client.get(url, params={"limit": limit, "offset": offset})
-            if resp.status_code != 200:
-                raise GameinfoUnavailableError(f"Gameinfo respondió con estado HTTP {resp.status_code}")
-            return resp.json()
+        client = get_http_client()
+        resp = await client.get(url, params={"limit": limit, "offset": offset}, timeout=5.0)
+        if resp.status_code != 200:
+            raise GameinfoUnavailableError(f"Gameinfo respondió con estado HTTP {resp.status_code}")
+        return resp.json()
     except (httpx.HTTPError, ValueError) as exc:
         raise GameinfoUnavailableError(f"API de Gameinfo no disponible o sin respuesta: {exc}") from exc
 
@@ -320,10 +345,10 @@ async def fetch_gameinfo_battles(server: str, limit: int = 20) -> list[dict[str,
     srv = validate_server(server)
     url = f"{GAMEINFO_SERVERS[srv]}/battles"
     try:
-        async with httpx.AsyncClient(headers=DEFAULT_HEADERS, timeout=5.0) as client:
-            resp = await client.get(url, params={"limit": limit, "sort": "recent"})
-            if resp.status_code != 200:
-                raise GameinfoUnavailableError(f"Gameinfo battles devolvió HTTP {resp.status_code}")
-            return resp.json()
+        client = get_http_client()
+        resp = await client.get(url, params={"limit": limit, "sort": "recent"}, timeout=5.0)
+        if resp.status_code != 200:
+            raise GameinfoUnavailableError(f"Gameinfo battles devolvió HTTP {resp.status_code}")
+        return resp.json()
     except (httpx.HTTPError, ValueError) as exc:
         raise GameinfoUnavailableError(f"API de Gameinfo (battles) no disponible: {exc}") from exc
