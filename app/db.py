@@ -6,11 +6,29 @@ import json
 import os
 import sqlite3
 import time
+import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def normalize_search_text(text: str) -> str:
+    """Normaliza texto en minúsculas y sin tildes/diacríticos para búsqueda flexible ES/EN."""
+    decomposed = unicodedata.normalize("NFD", (text or "").strip().lower())
+    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+
+
+def _build_search_filter(column: str, query: str) -> tuple[str, list[str], str]:
+    """Construye cláusula WHERE por palabras normalizadas y patrón de prefijo."""
+    norm_full = " ".join(normalize_search_text(query).split())
+    tokens = [t for t in norm_full.split(" ") if t]
+    if not tokens:
+        return f"{column} LIKE ?", ["%%"], "%"
+    clauses = " AND ".join(f"{column} LIKE ?" for _ in tokens)
+    params = [f"%{t}%" for t in tokens]
+    return clauses, params, f"{norm_full}%"
 
 
 def get_data_dir() -> Path:
@@ -38,8 +56,30 @@ def get_conn() -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+def _format_search_norm(unique_name: str, name_es: str, name_en: str, category: str = "") -> str:
+    """Construye cadena normalizada ES | EN | ID | palabras clave para búsqueda flexible."""
+    u = unique_name.upper()
+    tags: list[str] = []
+    if category:
+        tags.append(normalize_search_text(category))
+    if "ARTEFACT" in u or "RUNE" in u or "SOUL" in u or "RELIC" in u or "SHARD" in u:
+        tags.append("artefacto artefactos")
+    if "MEAL_" in u or "BREAD" in u or "FLOUR" in u or "BUTTER" in u or "MILK" in u or "MEAT" in u or "FISH" in u:
+        tags.append("comida alimento")
+    if "POTION_" in u or "ALCOHOL" in u or "EXTRACT" in u:
+        tags.append("pocion alquimia")
+    if "FISHSAUCE" in u:
+        tags.append("salsa salsas")
+    if "MOUNT" in u:
+        tags.append("montura monturas")
+    if "TREASURE_" in u:
+        tags.append("tesoro tesoros")
+    extra = f" | {' '.join(tags)}" if tags else ""
+    return f"{normalize_search_text(name_es)} | {normalize_search_text(name_en)} | {unique_name.lower()}{extra}"
+
+
 def init_db() -> None:
-    """Inicializa el esquema de SQLite si no existe."""
+    """Inicializa el esquema de SQLite si no existe y migra search_norm."""
     with get_conn() as conn:
         conn.executescript(
             """
@@ -52,7 +92,8 @@ def init_db() -> None:
                 name_en     TEXT NOT NULL,
                 category    TEXT NOT NULL,
                 desc_es     TEXT DEFAULT '',
-                desc_en     TEXT DEFAULT ''
+                desc_en     TEXT DEFAULT '',
+                search_norm TEXT DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS idx_items_family ON items_catalog(family_key);
             CREATE INDEX IF NOT EXISTS idx_items_name_es ON items_catalog(name_es);
@@ -124,6 +165,27 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_recipes_family ON crafting_recipes(family_key);
             """
         )
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(items_catalog)").fetchall()}
+        if "search_norm" not in cols:
+            conn.execute("ALTER TABLE items_catalog ADD COLUMN search_norm TEXT DEFAULT ''")
+        ver_row = conn.execute("SELECT value FROM metadata_kv WHERE key = 'search_norm_ver'").fetchone()
+        if not ver_row or ver_row["value"] != "2":
+            all_rows = conn.execute("SELECT unique_name, name_es, name_en, category FROM items_catalog").fetchall()
+            if all_rows:
+                conn.executemany(
+                    "UPDATE items_catalog SET search_norm = ? WHERE unique_name = ?",
+                    [(_format_search_norm(r["unique_name"], r["name_es"], r["name_en"], r["category"]), r["unique_name"]) for r in all_rows],
+                )
+            conn.execute("INSERT OR REPLACE INTO metadata_kv (key, value) VALUES ('search_norm_ver', '2')")
+        else:
+            missing = conn.execute(
+                "SELECT unique_name, name_es, name_en, category FROM items_catalog WHERE search_norm IS NULL OR search_norm = ''"
+            ).fetchall()
+            if missing:
+                conn.executemany(
+                    "UPDATE items_catalog SET search_norm = ? WHERE unique_name = ?",
+                    [(_format_search_norm(r["unique_name"], r["name_es"], r["name_en"], r["category"]), r["unique_name"]) for r in missing],
+                )
 
 
 def count_catalog_items() -> int:
@@ -134,55 +196,55 @@ def count_catalog_items() -> int:
 
 
 def upsert_items_bulk(rows: list[tuple[str, str, int, int, str, str, str, str, str]]) -> None:
-    """Inserta o actualiza masivamente objetos en el catálogo."""
+    """Inserta o actualiza masivamente objetos en el catálogo calculando search_norm."""
     if not rows:
         return
+    enriched = [(*r, _format_search_norm(r[0], r[4], r[5], r[6])) for r in rows]
     with get_conn() as conn:
         conn.executemany(
             """
             INSERT OR REPLACE INTO items_catalog
-            (unique_name, family_key, tier, enchant, name_es, name_en, category, desc_es, desc_en)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (unique_name, family_key, tier, enchant, name_es, name_en, category, desc_es, desc_en, search_norm)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            rows,
+            enriched,
         )
 
 
 def search_families(query: str, limit: int = 25) -> list[dict[str, Any]]:
-    """Busca familias de objetos en español o inglés sin exigir escribir tier/encantamiento."""
-    q = f"%{query.strip()}%"
+    """Busca familias de objetos en español o inglés (sin importar tildes o mayúsculas)."""
+    where_sql, where_params, prefix_pat = _build_search_filter("search_norm", query)
     with get_conn() as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT
                 family_key,
                 MIN(tier) AS min_tier,
                 MAX(tier) AS max_tier,
+                MIN(enchant) AS min_enchant,
                 GROUP_CONCAT(DISTINCT tier) AS tiers_csv,
                 GROUP_CONCAT(DISTINCT enchant) AS enchants_csv,
                 MAX(CASE WHEN enchant = 0 THEN name_es ELSE '' END) AS sample_es,
                 MAX(CASE WHEN enchant = 0 THEN name_en ELSE '' END) AS sample_en,
-                MAX(name_es) AS any_es,
-                MAX(name_en) AS any_en,
+                MIN(name_es) AS any_es,
+                MIN(name_en) AS any_en,
                 MAX(category) AS category,
                 MIN(CASE WHEN enchant = 0 THEN unique_name ELSE NULL END) AS sample_id,
                 MIN(unique_name) AS fallback_id
             FROM items_catalog
-            WHERE name_es LIKE ? COLLATE NOCASE
-               OR name_en LIKE ? COLLATE NOCASE
-               OR unique_name LIKE ? COLLATE NOCASE
+            WHERE {where_sql}
             GROUP BY family_key
             ORDER BY
-                CASE WHEN MIN(name_es) LIKE ? COLLATE NOCASE OR MIN(name_en) LIKE ? COLLATE NOCASE THEN 0 ELSE 1 END,
-                LENGTH(COALESCE(NULLIF(MAX(CASE WHEN enchant = 0 THEN name_es ELSE '' END), ''), MAX(name_es))) ASC
+                CASE WHEN MIN(search_norm) LIKE ? OR MIN(search_norm) LIKE ? THEN 0 ELSE 1 END,
+                LENGTH(COALESCE(NULLIF(MAX(CASE WHEN enchant = 0 THEN name_es ELSE '' END), ''), MIN(name_es))) ASC
             LIMIT ?
             """,
-            (q, q, q, f"{query.strip()}%", f"{query.strip()}%", limit),
+            (*where_params, prefix_pat, f"%| {prefix_pat}", limit),
         ).fetchall()
 
     results: list[dict[str, Any]] = []
     for r in rows:
-        tiers = sorted({int(t) for t in (r["tiers_csv"] or "").split(",") if t.isdigit() and int(t) > 0})
+        tiers = sorted({int(t) for t in (r["tiers_csv"] or "").split(",") if t.isdigit()})
         enchants = sorted({int(e) for e in (r["enchants_csv"] or "").split(",") if e.isdigit()})
         results.append(
             {
@@ -192,6 +254,8 @@ def search_families(query: str, limit: int = 25) -> list[dict[str, Any]]:
                 "category": r["category"],
                 "tiers": tiers,
                 "enchants": enchants,
+                "matched_tier": int(r["min_tier"]) if r["min_tier"] is not None else (tiers[0] if tiers else 0),
+                "matched_enchant": int(r["min_enchant"]) if r["min_enchant"] is not None else (enchants[0] if enchants else 0),
                 "icon_id": r["sample_id"] or r["fallback_id"],
             }
         )
@@ -399,11 +463,11 @@ def upsert_recipes_bulk(rows: list[tuple[str, str, int, int, int, int, str, floa
 
 
 def search_craftable_families(query: str, limit: int = 25) -> list[dict[str, Any]]:
-    """Busca familias de objetos crafteables/refinables en español o inglés."""
-    q = f"%{query.strip()}%"
+    """Busca familias de objetos crafteables/refinables en español o inglés (sin tildes)."""
+    where_sql, where_params, prefix_pat = _build_search_filter("c.search_norm", query)
     with get_conn() as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT
                 r.family_key AS family_key,
                 GROUP_CONCAT(DISTINCT r.tier) AS tiers_csv,
@@ -417,16 +481,14 @@ def search_craftable_families(query: str, limit: int = 25) -> list[dict[str, Any
                 MIN(r.output_id) AS fallback_id
             FROM crafting_recipes r
             JOIN items_catalog c ON c.unique_name = r.output_id
-            WHERE c.name_es LIKE ? COLLATE NOCASE
-               OR c.name_en LIKE ? COLLATE NOCASE
-               OR r.output_id LIKE ? COLLATE NOCASE
+            WHERE {where_sql}
             GROUP BY r.family_key
             ORDER BY
-                CASE WHEN MIN(c.name_es) LIKE ? COLLATE NOCASE OR MIN(c.name_en) LIKE ? COLLATE NOCASE THEN 0 ELSE 1 END,
+                CASE WHEN MIN(c.search_norm) LIKE ? OR MIN(c.search_norm) LIKE ? THEN 0 ELSE 1 END,
                 LENGTH(COALESCE(NULLIF(MAX(CASE WHEN r.enchant = 0 THEN c.name_es ELSE '' END), ''), MAX(c.name_es))) ASC
             LIMIT ?
             """,
-            (q, q, q, f"{query.strip()}%", f"{query.strip()}%", limit),
+            (*where_params, prefix_pat, f"%| {prefix_pat}", limit),
         ).fetchall()
 
     results: list[dict[str, Any]] = []
@@ -515,25 +577,21 @@ def get_all_catalog_ids() -> set[str]:
 
 
 def search_craftable_mounts(query: str, limit: int = 25) -> list[dict[str, Any]]:
-    """Busca cualquier montura crafteable en español o inglés dentro de crafting_recipes."""
-    q = f"%{query.strip()}%"
+    """Busca cualquier montura crafteable en español o inglés (sin tildes)."""
+    where_sql, where_params, _ = _build_search_filter("c.search_norm", query)
     with get_conn() as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT r.output_id, r.tier, r.enchant, c.name_es, c.name_en, r.ingredients_json
             FROM crafting_recipes r
             JOIN items_catalog c ON c.unique_name = r.output_id
             WHERE c.category = 'Monturas'
               AND r.output_id LIKE '%MOUNT%'
-              AND (
-                  c.name_es LIKE ? COLLATE NOCASE
-                  OR c.name_en LIKE ? COLLATE NOCASE
-                  OR r.output_id LIKE ? COLLATE NOCASE
-              )
+              AND ({where_sql})
             ORDER BY r.tier ASC, c.name_es ASC
             LIMIT ?
             """,
-            (q, q, q, limit),
+            (*where_params, limit),
         ).fetchall()
     return [
         {

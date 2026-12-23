@@ -28,7 +28,7 @@ def test_parse_unique_name():
 
 
 def test_bilingual_search(isolated_db):
-    """Comprueba búsqueda sin tier ni encantamiento tanto en español como en inglés."""
+    """Comprueba búsqueda sin tier ni encantamiento en español/inglés, sin tildes y multipalabra."""
     res_es = db.search_families("Rompereinos")
     assert any(r["family_key"] == "2H_AXE_AVALON" for r in res_es)
 
@@ -37,6 +37,25 @@ def test_bilingual_search(isolated_db):
 
     res_mount = db.search_families("Swiftclaw")
     assert any(r["family_key"] == "MOUNT_COUGAR_KEEPER" for r in res_mount)
+
+    # Sin tildes ni mayúsculas + búsqueda por múltiples palabras + artefactos/comidas/salsas/tier 0
+    db.upsert_items_bulk([
+        ("T4_HEAD_CLOTH_SET2", "HEAD_CLOTH_SET2", 4, 0, "Hábito de clérigo del iniciado", "Adept's Cleric Cowl", "Armaduras", "", ""),
+        ("T4_ARMOR_CLOTH_SET2", "ARMOR_CLOTH_SET2", 4, 0, "Túnica de clérigo del iniciado", "Adept's Cleric Robe", "Armaduras", "", ""),
+        ("T4_ARTEFACT_2H_BOW_HELL", "ARTEFACT_2H_BOW_HELL", 4, 0, "Puntas de flecha demoníacas del iniciado", "Adept's Demon Arrowheads", "Artefactos y Runas", "", ""),
+        ("T1_FISHSAUCE_LEVEL1", "FISHSAUCE", 1, 1, "Salsa de pescado básica", "Basic Fish Sauce", "Consumibles", "", ""),
+        ("T8_MEAL_STEW", "MEAL_STEW", 8, 0, "Guiso de ternera", "Beef Stew", "Consumibles", "", ""),
+        ("UNIQUE_GVGTOKEN_GENERIC", "UNIQUE_GVGTOKEN_GENERIC", 0, 0, "Energía embotellada", "Siphoned Energy", "Otros", "", ""),
+    ])
+    assert any(r["family_key"] == "HEAD_CLOTH_SET2" for r in db.search_families("habito"))
+    assert any(r["family_key"] == "ARMOR_CLOTH_SET2" for r in db.search_families("tunica"))
+    assert any(r["family_key"] == "ARMOR_CLOTH_SET2" for r in db.search_families("tunica clerigo"))
+    assert any(r["family_key"] == "POTION_HEAL" for r in db.search_families("pocion"))
+    assert any(r["family_key"] == "ARTEFACT_2H_BOW_HELL" for r in db.search_families("artefacto"))
+    assert any(r["family_key"] == "FISHSAUCE" for r in db.search_families("salsa"))
+    assert any(r["family_key"] == "MEAL_STEW" for r in db.search_families("comida"))
+    uniq = [r for r in db.search_families("energia embotellada") if r["family_key"] == "UNIQUE_GVGTOKEN_GENERIC"]
+    assert uniq and uniq[0]["tiers"] == [0]
 
 
 def test_tax_rates():
