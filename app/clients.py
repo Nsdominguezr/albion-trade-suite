@@ -36,7 +36,7 @@ DEFAULT_HEADERS = {
 }
 
 _UNIQUE_NAME_RE = re.compile(r"^T([1-8])_(.+?)(?:_LEVEL([1-4]))?(?:@([1-4]))?$")
-_IGNORED_PREFIXES = ("UNIQUE_UNLOCK_", "VANITY_", "AVATAR_", "QUESTITEM_", "DEBUG_")
+_IGNORED_PREFIXES = ("UNIQUE_UNLOCK_", "VANITY_", "AVATAR_", "QUESTITEM_", "DEBUG_", "SKIN_")
 _http_client: httpx.AsyncClient | None = None
 
 
@@ -87,6 +87,8 @@ def parse_unique_name(unique_name: str) -> tuple[int, str, int]:
 def infer_category(family_key: str) -> str:
     """Asigna una categoría legible en español a partir del identificador base."""
     fk = family_key.upper()
+    if any(k in fk for k in ("ARTEFACT", "SHARD", "RELIC", "RUNE", "SOUL")) or fk.startswith("TREASURE_"):
+        return "Artefactos y Runas"
     if "MOUNT" in fk:
         return "Monturas"
     if "FARM_" in fk:
@@ -97,11 +99,11 @@ def infer_category(family_key: str) -> str:
         return "Armaduras"
     if any(k in fk for k in ("BAG", "CAPE")):
         return "Bolsas y Capas"
-    if any(k in fk for k in ("POTION", "MEAL", "FISH", "ALCOHOL")):
+    if any(k in fk for k in ("POTION", "MEAL", "FISH", "ALCOHOL", "EXTRACT", "FLOUR", "BREAD", "BUTTER", "MILK", "EGG", "MEAT", "BAIT")):
         return "Consumibles"
-    if any(k in fk for k in ("ORE", "METALBAR", "FIBER", "CLOTH", "HIDE", "LEATHER", "WOOD", "PLANKS", "ROCK", "STONEBLOCK")):
+    if any(k in fk for k in ("ORE", "METALBAR", "FIBER", "CLOTH", "HIDE", "LEATHER", "WOOD", "PLANKS", "ROCK", "STONEBLOCK", "CARROT", "BEAN", "WHEAT", "TURNIP", "CABBAGE", "POTATO", "CORN", "PUMPKIN", "AGARIC", "COMFREY", "BURDOCK", "TEASEL", "FOXGLOVE", "MULLEIN", "YARROW")):
         return "Recursos y Refinados"
-    if "JOURNAL" in fk:
+    if "JOURNAL" in fk or "LABOURER" in fk:
         return "Diarios"
     return "Otros"
 
@@ -137,7 +139,8 @@ def _seed_fallback_catalog() -> None:
 async def ensure_catalog_loaded(force: bool = False) -> dict[str, Any]:
     """Descarga e indexa `formatted/items.json` en ES-ES y EN-US, más recetas oficiales si faltan."""
     existing = db.count_catalog_items()
-    if existing > 100 and not force:
+    schema_v = db.get_meta("catalog_schema")
+    if existing > 100 and schema_v == "2" and not force:
         recipes_info = await ensure_recipes_loaded(force=False)
         return {"status": "cached", "count": existing, "recipes": recipes_info}
 
@@ -158,7 +161,7 @@ async def ensure_catalog_loaded(force: bool = False) -> dict[str, Any]:
         names = entry.get("LocalizedNames")
         if not uname or not isinstance(names, dict):
             continue
-        if uname.startswith(_IGNORED_PREFIXES):
+        if uname.startswith(_IGNORED_PREFIXES) or "NONTRADABLE" in uname or "KILLTROPHY" in uname:
             continue
 
         name_es = (names.get("ES-ES") or names.get("EN-US") or "").strip()
@@ -167,9 +170,6 @@ async def ensure_catalog_loaded(force: bool = False) -> dict[str, Any]:
             continue
 
         tier, family_key, enchant = parse_unique_name(uname)
-        if tier == 0:
-            continue
-
         descs = entry.get("LocalizedDescriptions") or {}
         desc_es = (descs.get("ES-ES") or "") if isinstance(descs, dict) else ""
         desc_en = (descs.get("EN-US") or "") if isinstance(descs, dict) else ""
@@ -178,6 +178,7 @@ async def ensure_catalog_loaded(force: bool = False) -> dict[str, Any]:
     del raw_items, resp
     gc.collect()
     db.upsert_items_bulk(rows)
+    db.set_meta("catalog_schema", "2")
     data_file = db.get_data_dir() / "catalog_meta.json"
     data_file.write_text(json.dumps({"count": len(rows)}), encoding="utf-8")
     recipes_info = await ensure_recipes_loaded(force=force)

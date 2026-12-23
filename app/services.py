@@ -223,7 +223,7 @@ async def get_item_market_view(
     if not variants:
         raise ValueError(f"No se encontró la familia de objeto '{family_key}'.")
 
-    tiers = sorted({v["tier"] for v in variants if v["tier"] > 0})
+    tiers = sorted({v["tier"] for v in variants})
     enchants = sorted({v["enchant"] for v in variants})
 
     chosen_tier = tier if (tier in tiers) else (4 if 4 in tiers else tiers[0])
@@ -617,10 +617,7 @@ async def calculate_crafting(
         spec_out = [r for r in rows if int(r.get("quality") or 1) == quality]
         if spec_out:
             out_rows = spec_out
-    out_live, out_city = _extract_best_price(out_rows, out_id, preferred_city=target_city_default, mode="sell")
-    if out_live is None:
-        # Si no hay orden en la ciudad preferida, busca el mejor precio en cualquiera de las 8 ciudades
-        out_live, out_city = _extract_best_price(out_rows, out_id, preferred_city=None, mode="sell")
+    out_live, out_city = _extract_best_price(out_rows, out_id, preferred_city=None, mode="sell")
     output_unit_price = out_live if out_live is not None else fallback_out_price
     if out_live is None:
         missing_items.append(out_name)

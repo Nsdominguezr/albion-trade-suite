@@ -197,12 +197,14 @@ async function loadInspector() {
     document.getElementById("inspSubtitle").textContent = `${data.item.name_en} · ${data.item.category}`;
     document.getElementById("inspId").textContent = `${data.item.unique_name} · Q${data.item.quality}`;
 
-    document.getElementById("tierBtns").innerHTML = [4, 5, 6, 7, 8].map((t) => {
+    const tierSet = data.available_tiers.some((t) => t < 4) ? data.available_tiers : [4, 5, 6, 7, 8];
+    document.getElementById("tierBtns").innerHTML = tierSet.map((t) => {
       const avail = data.available_tiers.includes(t);
       const active = state.tier === t;
+      const label = t === 0 ? "Único" : `T${t}`;
       return `<button type="button" data-tier="${t}" ${avail ? "" : "disabled"} class="py-1.5 rounded-lg text-xs font-mono transition ${
         active ? "neo-pill text-brass font-bold" : avail ? "text-muted hover:text-white" : "opacity-25 cursor-not-allowed"
-      }">T${t}</button>`;
+      }">${label}</button>`;
     }).join("");
     document.querySelectorAll("[data-tier]").forEach((b) => b.addEventListener("click", () => {
       state.tier = Number(b.dataset.tier);
@@ -834,10 +836,10 @@ globalSearch.addEventListener("input", () => {
     try {
       const data = await apiGet(`/api/search?q=${encodeURIComponent(q)}&limit=15`);
       dropdown.innerHTML = data.results.length ? data.results.map((r) => `
-        <button type="button" data-pick="${r.family_key}" data-nes="${r.name_es.replace(/"/g, "&quot;")}" data-nen="${r.name_en.replace(/"/g, "&quot;")}" data-cat="${r.category.replace(/"/g, "&quot;")}" class="w-full text-left px-3 py-2 rounded-xl hover:bg-white/10 flex items-center justify-between gap-3 transition">
+        <button type="button" data-pick="${r.family_key}" data-mtier="${r.matched_tier ?? ""}" data-mench="${r.matched_enchant ?? ""}" data-nes="${r.name_es.replace(/"/g, "&quot;")}" data-nen="${r.name_en.replace(/"/g, "&quot;")}" data-cat="${r.category.replace(/"/g, "&quot;")}" class="w-full text-left px-3 py-2 rounded-xl hover:bg-white/10 flex items-center justify-between gap-3 transition">
           <div class="min-w-0">
             <div class="text-xs font-semibold truncate">${r.name_es} <span class="text-muted font-normal">/ ${r.name_en}</span></div>
-            <div class="text-[10px] text-muted">${r.category} · Tiers: ${r.tiers.map((t) => "T" + t).join(", ")}</div>
+            <div class="text-[10px] text-muted">${r.category} · ${r.tiers.map((t) => (t === 0 ? "Único" : "T" + t)).join(", ")}</div>
           </div>
           <span class="text-xs font-mono text-brass shrink-0">Elegir →</span>
         </button>
@@ -849,8 +851,12 @@ globalSearch.addEventListener("input", () => {
           name_es: b.dataset.nes,
           name_en: b.dataset.nen,
           category: b.dataset.cat,
+          tier: b.dataset.mtier !== "" ? Number(b.dataset.mtier) : null,
+          enchant: b.dataset.mench !== "" ? Number(b.dataset.mench) : null,
         });
         state.familyKey = b.dataset.pick;
+        if (b.dataset.mtier !== "") state.tier = Number(b.dataset.mtier);
+        if (b.dataset.mench !== "") state.enchant = Number(b.dataset.mench);
         state.tab = "inspector";
         dropdown.classList.add("hidden");
         globalSearch.value = "";
