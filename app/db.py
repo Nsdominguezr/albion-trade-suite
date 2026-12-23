@@ -236,6 +236,7 @@ def search_families(query: str, limit: int = 25) -> list[dict[str, Any]]:
             GROUP BY family_key
             ORDER BY
                 CASE WHEN MIN(search_norm) LIKE ? OR MIN(search_norm) LIKE ? THEN 0 ELSE 1 END,
+                CASE WHEN MAX(tier) > 0 THEN 0 ELSE 1 END,
                 LENGTH(COALESCE(NULLIF(MAX(CASE WHEN enchant = 0 THEN name_es ELSE '' END), ''), MIN(name_es))) ASC
             LIMIT ?
             """,

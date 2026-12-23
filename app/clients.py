@@ -140,7 +140,7 @@ async def ensure_catalog_loaded(force: bool = False) -> dict[str, Any]:
     """Descarga e indexa `formatted/items.json` en ES-ES y EN-US, más recetas oficiales si faltan."""
     existing = db.count_catalog_items()
     schema_v = db.get_meta("catalog_schema")
-    if existing > 100 and schema_v == "2" and not force:
+    if existing > 100 and schema_v == "3" and not force:
         recipes_info = await ensure_recipes_loaded(force=False)
         return {"status": "cached", "count": existing, "recipes": recipes_info}
 
@@ -161,7 +161,7 @@ async def ensure_catalog_loaded(force: bool = False) -> dict[str, Any]:
         names = entry.get("LocalizedNames")
         if not uname or not isinstance(names, dict):
             continue
-        if uname.startswith(_IGNORED_PREFIXES) or "NONTRADABLE" in uname or "KILLTROPHY" in uname:
+        if uname.startswith(_IGNORED_PREFIXES) or "NONTRADABLE" in uname or "KILLTROPHY" in uname or "_VANITY_" in uname:
             continue
 
         name_es = (names.get("ES-ES") or names.get("EN-US") or "").strip()
@@ -177,8 +177,10 @@ async def ensure_catalog_loaded(force: bool = False) -> dict[str, Any]:
 
     del raw_items, resp
     gc.collect()
+    with db.get_conn() as conn:
+        conn.execute("DELETE FROM items_catalog WHERE unique_name LIKE '%_VANITY_%'")
     db.upsert_items_bulk(rows)
-    db.set_meta("catalog_schema", "2")
+    db.set_meta("catalog_schema", "3")
     data_file = db.get_data_dir() / "catalog_meta.json"
     data_file.write_text(json.dumps({"count": len(rows)}), encoding="utf-8")
     recipes_info = await ensure_recipes_loaded(force=force)
