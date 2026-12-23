@@ -1,39 +1,219 @@
 # albion-trade-suite
 
-Dashboard web **100% local y responsive** para analizar precios de mercado, arbitraje entre ciudades, rentabilidad de crafteo/refinado, cría y ensillado de monturas, cotización del oro y builds PvP en **Albion Online**.
+**Español** | [English](README.en.md)
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-c9a66b.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](#requisitos-previos)
+[![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688.svg)](#arquitectura-del-sistema)
+[![SQLite](https://img.shields.io/badge/Cache-SQLite-003B57.svg)](#arquitectura-del-sistema)
+
+Dashboard web **100% local, responsive y sin dependencias en la nube** para analizar precios de mercado, oportunidades de arbitraje entre ciudades, rentabilidad de crafteo/refinado, cría y ensillado de monturas, cotización del oro y *builds* PvP en **Albion Online**.
 
 > [!IMPORTANT]
-> **Disclaimer / Aviso Legal:** Este es un proyecto comunitario no oficial. **No está afiliado, respaldado ni asociado con Sandbox Interactive GmbH.** Albion Online, sus nombres, datos de objetos e íconos son propiedad de Sandbox Interactive GmbH. Esta herramienta únicamente consulta APIs web públicas de solo lectura y no lee la memoria del cliente, no modifica archivos del juego ni automatiza acciones dentro del juego.
+> **Aviso Legal / Disclaimer:** Este es un proyecto comunitario **no oficial**. **No está afiliado, respaldado ni asociado con Sandbox Interactive GmbH.** *Albion Online*, sus marcas, nombres de objetos, datos internos e íconos pertenecen a Sandbox Interactive GmbH.
+> Esta aplicación **únicamente consulta APIs web públicas de solo lectura** (no lee memoria del cliente, no modifica archivos del juego, no inyecta código ni automatiza acciones dentro del juego).
 
-## Características principales
+---
 
-- **Buscador universal bilingüe (`ES-ES` + `EN-US`):** Busca por el nombre natural del objeto sin memorizar IDs internos, y filtra con botones táctiles por **Tier (`T4`–`T8`)**, **Encantamiento (`.0`–`.4`)** y **Calidad (`Q1`–`Q5`)**.
-- **Comparador de los 8 mercados:** Consulta `Sell Min`, `Sell Max`, `Buy Max`, *Spread %*, antigüedad del dato e historial de 7 días en Caerleon, Black Market, Fort Sterling, Lymhurst, Bridgewatch, Martlock, Thetford y Brecilien.
-- **Escáner de Arbitraje & Mapa Táctico:** Calcula ganancia neta descontando impuestos (`4%` Premium / `8%` sin Premium + `2.5%` *setup fee*), `% ROI`, `Silver / kg` y ruta visual en el Continente Real.
-- **Calculadora de Crafteo, Refinado & Monturas:**
-  - Equipo/refinado/alquimia con `RRR %`, tarifa de estación, `Silver / Focus` y ganancia extra por diarios (*journals*).
-  - **Cría y creación de monturas:** Compara ciclo completo (cría en pastizal/perrera + comida + retorno de cría con/sin foco + talabartería) vs compra directa de animal adulto, mostrando profit por día de isla.
-- **Pulso del Oro & Watchlist local:** Histórico del oro, conversor Silver ↔ Gold y reglas de alerta guardadas en SQLite local.
-- **Builds PvP por tamaño de grupo:** Solo (`1`), Grupo pequeño (`2–7`), Grupo medio (`8–20`) y ZvZ (`20+`) usando la API pública de Gameinfo, con degradación segura y aviso claro si el servicio oficial no responde.
+## Tabla de Contenidos
 
-## Fuentes de datos públicas utilizadas
+1. [¿Qué hace exactamente esta aplicación?](#qué-hace-exactamente-esta-aplicación)
+2. [Guía rápida para principiantes (Paso a paso)](#guía-rápida-para-principiantes-paso-a-paso)
+3. [Arquitectura del sistema](#arquitectura-del-sistema)
+4. [Estructura del proyecto](#estructura-del-proyecto)
+5. [Decisiones técnicas y resiliencia](#decisiones-técnicas-y-resiliencia)
+6. [Referencia de endpoints locales (API)](#referencia-de-endpoints-locales-api)
+7. [Pruebas automatizadas](#pruebas-automatizadas)
+8. [Solución de problemas frecuentes](#solución-de-problemas-frecuentes)
+9. [Roadmap y evolución a App de escritorio](#roadmap-y-evolución-a-app-de-escritorio)
 
-- **Precios, historial y oro:** [The Albion Online Data Project (AODP)](https://www.albion-online-data.com/) *(servidor `west` / Américas por defecto, configurable a `europe` y `east`)*.
-- **Catálogo de objetos y ubicaciones:** [`ao-data/ao-bin-dumps`](https://github.com/ao-data/ao-bin-dumps) *(descargado localmente bajo `data/`, excluido del repositorio)*.
-- **Recetas y atributos:** [OpenAlbion API](https://openalbion.com/).
-- **Íconos oficiales y killboard:** Servicios públicos de render (`render.albiononline.com`) y Gameinfo API de Albion Online.
+---
 
-## Instalación y ejecución local
+## ¿Qué hace exactamente esta aplicación?
 
+| Módulo | Qué resuelve | Cómo funciona |
+| :--- | :--- | :--- |
+| **1. Buscador Bilingüe & 8 Mercados** | Consultar el precio de un objeto en todas las ciudades sin memorizar IDs internos (`T6_2H_AXE_AVALON@2`). | Buscas por nombre natural en **Español (`ES-ES`)** o **Inglés (`EN-US`)** y eliges **Tier (`T4`–`T8`)**, **Encantamiento (`.0`–`.4`)** y **Calidad (`Q1`–`Q5`)** con botones táctiles. Muestra `Sell Min`, `Sell Max`, `Buy Max`, *Spread %*, matriz `Q1–Q5` e historial. |
+| **2. Escáner de Arbitraje & Mapa** | Detectar dónde comprar barato y dónde vender más caro (incluyendo **Black Market**). | Calcula ganancia neta descontando impuestos reales (`4%` Premium / `8%` sin Premium + `2.5%` *setup fee*, o `0%` *setup fee* en venta directa al Black Market), `% ROI` y **`Silver / kg`**, proyectando la ruta en un mapa SVG del Continente Real. |
+| **3. Crafteo, Refinado & Monturas** | Saber si realmente ganas silver fabricando equipo, refinando o criando monturas. | **Equipo/Refinado:** aplica `RRR %`, tarifa de puesto, `Silver / Focus` y retorno de diarios (*journals*). **Monturas:** compara el ciclo completo (**cría en pastizal/perrera + comida + devolución de cría con/sin foco + talabartería**) contra comprar el animal adulto directo, mostrando el beneficio por día de isla. |
+| **4. Pulso del Oro & Watchlist** | Seguir el tipo de cambio Silver ↔ Gold y vigilar precios objetivos. | Consulta el histórico del oro, lo respalda en SQLite local y evalúa alertas creadas por ti. |
+| **5. Builds PvP por tamaño de grupo** | Ver qué *builds* están ganando peleas según el contenido. | Clasifica eventos de **Gameinfo** en **Solo (`1`)**, **Grupo Chiquito (`2–7`)**, **Grupo Medio (`8–20`)** y **ZvZ (`20+`)**. Si la API oficial está caída, usa la caché local o muestra un aviso claro sin afectar el resto de la app. |
+
+---
+
+## Guía rápida para principiantes (Paso a paso)
+
+No necesitas conocimientos avanzados de programación ni bases de datos externas. Todo corre en tu propio computador.
+
+### Requisitos previos
+
+* **Python 3.11 o superior** instalado ([descargar Python](https://www.python.org/downloads/)).
+  * *En Windows:* durante la instalación marca la casilla **"Add python.exe to PATH"**.
+* **Git** instalado ([descargar Git](https://git-scm.com/downloads)) o descargar el ZIP del repositorio.
+* Conexión a internet para consultar las APIs públicas de precios e íconos.
+
+### Paso 1: Descargar el proyecto
+
+Abre una terminal (en Windows: **PowerShell** o **CMD**; en Linux/macOS: **Terminal**) y ejecuta:
+
+```bash
+git clone https://github.com/Nsdominguezr/albion-trade-suite.git
+cd albion-trade-suite
+```
+
+### Paso 2: Crear el entorno aislado e instalar dependencias
+
+Esto evita ensuciar tu sistema con paquetes globales:
+
+#### En Linux / macOS:
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
+```
+
+#### En Windows (PowerShell):
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+*(Si PowerShell bloquea scripts, usa CMD normal y ejecuta `.venv\Scripts\activate.bat`)*.
+
+### Paso 3: Iniciar la aplicación
+
+Con el entorno virtual activado (verás `(.venv)` al inicio de tu terminal):
+
+```bash
 uvicorn app.main:app --reload
 ```
 
-Luego abre `http://127.0.0.1:8000` en tu navegador (también accesible desde tu celular en la misma red local usando `--host 0.0.0.0`).
+### Paso 4: Abrir en tu navegador
 
-## Licencia
+1. Abre Chrome, Brave, Firefox o Edge y entra a: **`http://127.0.0.1:8000`**
+2. **Primer arranque:** la primera vez tardará unos segundos descargando automáticamente el catálogo oficial de objetos desde `ao-bin-dumps` hacia la carpeta local `data/albion_local.db` (esta carpeta se crea sola y no se sube a GitHub).
+3. *(Opcional — abrir desde tu celular)*: si quieres consultar los precios desde tu teléfono en la misma red Wi-Fi, arranca el servidor así:
+   ```bash
+   uvicorn app.main:app --host 0.0.0.0 --port 8000
+   ```
+   y entra desde tu celular a `http://TU_IP_LOCAL:8000` (por ejemplo `http://192.168.1.50:8000`).
 
-El código propio de este repositorio se distribuye bajo la licencia [MIT](LICENSE).
+---
+
+## Arquitectura del sistema
+
+La aplicación sigue una arquitectura monolítica modular **Local-First** (Backend BFF en Python + SPA estática + SQLite embebido):
+
+```mermaid
+flowchart LR
+    UI["Frontend SPA<br/>(static/index.html + app.js)<br/>Glassmorphism / Responsive"] -->|HTTP REST JSON| API["FastAPI Server<br/>(app/main.py)"]
+    API --> SVC["Servicios de Dominio<br/>(app/services.py)<br/>Arbitraje / Crafteo / Monturas / Builds"]
+    SVC --> DB[("SQLite Local<br/>data/albion_local.db<br/>Catálogo + Cachés + Watchlist")]
+    SVC --> CLI["Clientes HTTP Async<br/>(app/clients.py · gzip)"]
+
+    CLI -->|Precios, Historial, Oro| AODP["Albion Online Data Project<br/>west / europe / east"]
+    CLI -->|Catálogo ES-ES + EN-US| DUMP["ao-data/ao-bin-dumps<br/>formatted/items.json"]
+    CLI -->|Eventos y Batallas PvP<br/>Timeout 5s + Fallback| GI["Albion Gameinfo API<br/>(Oficial)"]
+    CLI -->|Metadatos y Recetas| OA["OpenAlbion API v3"]
+    UI -->|Íconos PNG| RND["render.albiononline.com"]
+```
+
+### Flujo de una consulta de objeto
+
+1. El usuario escribe el nombre en español o inglés en la barra superior (`GET /api/search?q=Rompereinos`).
+2. `app/db.py` consulta el índice `items_catalog` en SQLite y agrupa todas las variantes bajo su `family_key` (`2H_AXE_AVALON`), devolviendo los Tiers y Encantamientos disponibles.
+3. Al elegir Tier, Encantamiento o Calidad (`GET /api/item/2H_AXE_AVALON?tier=6&enchant=2&quality=2`), `app/services.py` verifica la caché `price_cache` (TTL `90s`).
+4. Si la caché expiró, `app/clients.py` consulta en un solo lote a AODP solicitando las 8 ubicaciones y las 5 calidades (`Q1..Q5`) con cabecera `Accept-Encoding: gzip, deflate, br`.
+5. El backend limpia valores nulos (`0` o fechas `0001-01-01`), calcula *Spreads*, mejores ciudades de compra/venta y matriz de calidades, y responde al navegador.
+
+---
+
+## Estructura del proyecto
+
+```text
+albion-trade-suite/
+├── app/
+│   ├── __init__.py       # Inicialización del paquete Python
+│   ├── db.py             # Esquema SQLite, gestión de conexiones, búsqueda bilingüe y cachés
+│   ├── clients.py        # Clientes HTTP asíncronos (AODP, ao-bin-dumps, OpenAlbion, Gameinfo)
+│   ├── services.py       # Reglas de negocio: impuestos, arbitraje, crafteo, monturas y builds PvP
+│   └── main.py           # Punto de entrada FastAPI, ciclo lifespan y definición de rutas REST
+├── static/
+│   ├── index.html        # Interfaz web responsive (Glassmorphism + Neuromorfismo sobrio)
+│   └── app.js            # Lógica reactiva del cliente, gráficas Canvas y mapa SVG interactivo
+├── tests/
+│   ├── __init__.py
+│   └── test_suite.py     # Pruebas unitarias y de integración (TestClient + SQLite aislado)
+├── data/                 # (Generado en ejecución, ignorado en Git) albion_local.db y metadatos
+├── .gitignore            # Excluye .venv/, data/, *.db, __pycache__/ y cachés locales
+├── LICENSE               # Licencia MIT del código fuente
+├── requirements.txt      # Dependencias mínimas (FastAPI, Uvicorn, HTTPX, Pytest)
+└── README.md             # Documentación técnica y guía de usuario
+```
+
+---
+
+## Decisiones técnicas y resiliencia
+
+1. **Agrupación por familias (`family_key`) en lugar de IDs planos:**
+   La expresión regular `^T([1-8])_(.+?)(?:_LEVEL([1-4]))?(?:@([1-4]))?$` en `app/clients.py` normaliza tanto equipo (`T6_2H_AXE_AVALON@2`) como recursos refinados encantados (`T5_METALBAR_LEVEL1@1`) bajo una misma familia para que el usuario jamás tenga que teclear tiers ni `@`.
+2. **Respeto estricto a los límites de AODP (`100 req/min`, `300 req/5min`):**
+   * Todas las peticiones incluyen `Accept-Encoding: gzip, deflate, br` (requisito de AODP para evitar el estrangulamiento de 1 petición cada 5 minutos).
+   * Los ítems se agrupan en lotes separados por coma y las respuestas se cachean en SQLite (`90s` precios, `300s` oro, `900s` historial).
+3. **Degradación elegante ante fallos de Gameinfo:**
+   La API pública de killboards (`gameinfo.albiononline.com`) suele sufrir latencia o errores `502`/`504`. Por diseño, las llamadas usan *timeout* corto de `5.0s` y capturan cualquier error en `GameinfoUnavailableError`:
+   * Si existe caché previa en `pvp_builds_cache`, devuelve `status: "stale_cache"` con un aviso visible.
+   * Si nunca se ha podido consultar antes, devuelve `status: "unavailable"` con mensaje explícito y **nunca bloquea** los módulos de mercado, arbitraje o crafteo.
+4. **Cero *assets* propietarios en el repositorio:**
+   Ni el dump de `ao-bin-dumps` ni los *sprites* de objetos se almacenan en Git; se descargan o referencian dinámicamente en ejecución.
+
+---
+
+## Referencia de endpoints locales (API)
+
+Una vez levantado el servidor, FastAPI expone documentación interactiva Swagger en **`http://127.0.0.1:8000/docs`**.
+
+| Método | Ruta | Descripción |
+| :--- | :--- | :--- |
+| `GET` | `/api/health` | Estado del servidor, región por defecto (`west`) y cantidad de ítems indexados. |
+| `POST` | `/api/catalog/sync` | Fuerza la descarga y reindexado bilingüe desde `ao-bin-dumps`. |
+| `GET` | `/api/search?q={texto}&limit=20` | Busca familias de objetos en `ES-ES` y `EN-US`. |
+| `GET` | `/api/item/{family_key}` | Parámetros `tier`, `enchant`, `quality` (`1..5`), `server` (`west`/`europe`/`east`). |
+| `GET` | `/api/arbitrage` | Parámetros `server`, `premium` (`true`/`false`), `tier`, `max_age` (minutos). |
+| `GET` / `POST` | `/api/crafting/recipes` · `/calculate` | Lista recetas y calcula margen con `rrr_pct`, `station_fee_per_100` y diarios. |
+| `GET` / `POST` | `/api/mounts/recipes` · `/calculate` | Calcula rentabilidad de monturas (`flow`: `full` o `saddler`, `use_focus`, `qty`). |
+| `GET` | `/api/gold?server=west&count=48` | Histórico del oro con respaldo en SQLite. |
+| `GET` / `POST` / `DELETE` | `/api/watchlist` · `/{id}` | Gestión y evaluación de alertas locales. |
+| `GET` | `/api/builds?server=west&content_type=solo` | Builds PvP (`solo`, `small`, `medium`, `zvz`) con manejo de indisponibilidad. |
+
+---
+
+## Pruebas automatizadas
+
+Las pruebas usan un directorio temporal aislado (`ALBION_DATA_DIR`) y *mocks* de red para ejecutarse de forma determinista y sin consumir cuota de las APIs externas:
+
+```bash
+# Con el entorno virtual activado:
+pytest -v
+```
+
+Cubren parseo de `UniqueName`, búsqueda bilingüe `ES-ES` + `EN-US`, tasas de impuestos (incluyendo exención de *setup fee* en Black Market), cálculos de crafteo y cría de monturas, CRUD de watchlist, rutas HTTP de FastAPI y el comportamiento ante caída de Gameinfo.
+
+---
+
+## Solución de problemas frecuentes
+
+* **La búsqueda devuelve pocos objetos al arrancar:** Si en el primer arranque no tenías internet o GitHub estuvo lento, la app cargó un catálogo mínimo de respaldo. Pulsa el botón **`Catálogo`** en la parte superior derecha (o llama a `POST /api/catalog/sync`) para descargar los miles de objetos completos.
+* **Un ítem aparece sin precio o con antigüedad alta:** Recuerda que AODP funciona por *crowdsourcing* (jugadores con `albiondata-client` mirando ese mercado). Si nadie ha abierto esa orden recientemente, amplía el filtro de antigüedad o prueba otra calidad.
+* **Puerto `8000` ocupado:** Inicia el servidor en otro puerto con `uvicorn app.main:app --port 8080`.
+* **Resetear la caché local:** Detén el servidor y borra la carpeta `data/`; al volver a iniciar se reconstruirá limpia.
+
+---
+
+## Roadmap y evolución a App de escritorio
+
+Actualmente el proyecto corre como aplicación web local servida por FastAPI, pero su arquitectura desacoplada permite empaquetarlo como **aplicación instalable** para distribuir en *GitHub Releases* sin reescribir la lógica:
+
+- [ ] **Modo PWA (Instalable en PC y Móvil):** Añadir `manifest.json` y *Service Worker* para instalarlo desde el navegador como ventana independiente.
+- [ ] **Ejecutable nativo de escritorio (`.exe` / `.AppImage`):** Envolver el backend Python + FastAPI dentro de **PyWebView** y empaquetarlo con **PyInstaller** (o **Tauri** como *sidecar*) para abrirlo con doble clic sin usar la terminal.
+- [ ] **Scripts de arranque en 1 clic:** Añadir `start.bat` (Windows) y `start.sh` (Linux/macOS) para automatizar la creación del `.venv` y apertura automática del navegador.
