@@ -513,3 +513,37 @@ def get_all_catalog_ids() -> set[str]:
         rows = conn.execute("SELECT unique_name FROM items_catalog").fetchall()
     return {r["unique_name"] for r in rows}
 
+
+def search_craftable_mounts(query: str, limit: int = 25) -> list[dict[str, Any]]:
+    """Busca cualquier montura crafteable en español o inglés dentro de crafting_recipes."""
+    q = f"%{query.strip()}%"
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT r.output_id, r.tier, r.enchant, c.name_es, c.name_en, r.ingredients_json
+            FROM crafting_recipes r
+            JOIN items_catalog c ON c.unique_name = r.output_id
+            WHERE c.category = 'Monturas'
+              AND r.output_id LIKE '%MOUNT%'
+              AND (
+                  c.name_es LIKE ? COLLATE NOCASE
+                  OR c.name_en LIKE ? COLLATE NOCASE
+                  OR r.output_id LIKE ? COLLATE NOCASE
+              )
+            ORDER BY r.tier ASC, c.name_es ASC
+            LIMIT ?
+            """,
+            (q, q, q, limit),
+        ).fetchall()
+    return [
+        {
+            "output_id": r["output_id"],
+            "tier": int(r["tier"]),
+            "enchant": int(r["enchant"]),
+            "name_es": r["name_es"],
+            "name_en": r["name_en"],
+            "has_breeding": "_GROWN" in (r["ingredients_json"] or ""),
+        }
+        for r in rows
+    ]
+

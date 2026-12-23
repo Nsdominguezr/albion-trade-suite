@@ -677,32 +677,107 @@ async def calculate_crafting(
     }
 
 
+_MOUNT_TIER_DEFAULTS: dict[int, tuple[int, float, float, int, str]] = {
+    3: (1, 0.84, 0.98, 10, "T1_CARROT"),
+    4: (2, 0.80, 0.96, 10, "T1_CARROT"),
+    5: (3, 0.72, 0.90, 14, "T5_CABBAGE"),
+    6: (4, 0.60, 0.80, 18, "T6_POTATO"),
+    7: (5, 0.45, 0.66, 22, "T7_CORN"),
+    8: (6, 0.30, 0.50, 26, "T8_PUMPKIN"),
+}
+
+
 async def calculate_mount_profit(
-    mount_key: str,
+    mount_key: str = "swiftclaw_t5",
     server: str = "west",
     premium: bool = True,
     flow: str = "full",
     use_focus: bool = True,
     qty: int = 10,
     station_fee_per_100: int = 400,
+    output_id: str | None = None,
 ) -> dict[str, Any]:
-    """Calcula el profit completo en cría (pastizal/perrera) y ensillado de monturas."""
-    m = next((x for x in MOUNT_RECIPES if x["key"] == mount_key), MOUNT_RECIPES[0])
-    ids = [m["mount_id"], m["baby_id"], m["grown_id"], m["food_id"]] + [x["item_id"] for x in m["saddler_mats"]]
+    """Calcula el profit en cría + armado de monturas (atajo rápido o cualquier montura oficial)."""
+    dynamic_rec = db.get_recipe_by_output_id(output_id) if output_id else None
+    static_m = (
+        next((x for x in MOUNT_RECIPES if x["mount_id"] == output_id), None)
+        if output_id
+        else next((x for x in MOUNT_RECIPES if x["key"] == mount_key), MOUNT_RECIPES[0])
+    )
+    if output_id and not dynamic_rec and not static_m:
+        raise ValueError(f"Montura '{output_id}' no encontrada.")
+
+    if dynamic_rec and not static_m:
+        ings = dynamic_rec["ingredients"]
+        grown_ing = next((x for x in ings if "_GROWN" in x["item_id"]), None)
+        other_ings = [x for x in ings if not grown_ing or x["item_id"] != grown_ing["item_id"]]
+        tier = max(3, min(8, int(dynamic_rec.get("tier") or 5)))
+        days, off_base, off_focus, food_day, veg_food = _MOUNT_TIER_DEFAULTS.get(tier, _MOUNT_TIER_DEFAULTS[5])
+
+        grown_id = grown_ing["item_id"] if grown_ing else ""
+        baby_id = grown_id.replace("_GROWN", "_BABY") if grown_id else ""
+        is_carnivore = any(
+            tag in grown_id for tag in ("COUGAR", "WOLF", "BEAR", "PANTHER", "SWAMPDRAGON", "BIRD", "MOABIRD", "OWL", "HYENA", "RAPTOR", "LIZARD")
+        )
+        food_id = f"T{tier}_MEAT" if is_carnivore and tier >= 4 else veg_food
+
+        lookup_ids = [x["item_id"] for x in other_ings] + ([baby_id, grown_id, food_id] if grown_id else [])
+        names_map = db.get_items_names_map(lookup_ids)
+        has_breeding = bool(grown_id)
+        if not has_breeding:
+            flow = "saddler"
+
+        m = {
+            "key": dynamic_rec["output_id"],
+            "name": dynamic_rec.get("name_es") or dynamic_rec.get("name_en") or dynamic_rec["output_id"],
+            "mount_id": dynamic_rec["output_id"],
+            "has_breeding": has_breeding,
+            "baby_id": baby_id,
+            "baby_name": (names_map.get(baby_id) or {}).get("name_es") or baby_id,
+            "grown_id": grown_id,
+            "grown_name": (names_map.get(grown_id) or {}).get("name_es") or grown_id,
+            "food_id": food_id,
+            "food_name": (names_map.get(food_id) or {}).get("name_es") or food_id,
+            "food_per_day": food_day if has_breeding else 0,
+            "days": days,
+            "offspring_base": off_base,
+            "offspring_focus": off_focus,
+            "nutrition": max(10.0, round(float(dynamic_rec.get("item_value") or 180) * 0.08, 1)),
+            "saddler_mats": [
+                {
+                    "item_id": x["item_id"],
+                    "name": (names_map.get(x["item_id"]) or {}).get("name_es") or x["item_id"],
+                    "qty": int(x["qty"]),
+                    "fallback_price": 0,
+                }
+                for x in other_ings
+            ],
+            "fallbacks": {"baby": 0, "grown": 0, "food": 0, "mount": 0},
+        }
+    else:
+        assert static_m is not None
+        m = {**static_m, "has_breeding": True}
+
+    ids = [m["mount_id"]] + [x["item_id"] for x in m["saddler_mats"]]
+    if m["has_breeding"]:
+        ids += [m["baby_id"], m["grown_id"], m["food_id"]]
     try:
         rows = await clients.fetch_aodp_prices(server, ids, locations=CITIES, qualities=[1])
     except Exception:
         rows = []
 
     qty = max(1, qty)
-    baby_live, baby_city = _extract_best_price(rows, m["baby_id"], mode="buy")
-    grown_live, grown_city = _extract_best_price(rows, m["grown_id"], mode="buy")
-    food_live, food_city = _extract_best_price(rows, m["food_id"], mode="buy")
-    mount_live, mount_city = _extract_best_price(rows, m["mount_id"], mode="sell")
+    if m["has_breeding"]:
+        baby_live, _baby_city = _extract_best_price(rows, m["baby_id"], mode="buy")
+        grown_live, _grown_city = _extract_best_price(rows, m["grown_id"], mode="buy")
+        food_live, _food_city = _extract_best_price(rows, m["food_id"], mode="buy")
+        baby_price = baby_live if baby_live is not None else m["fallbacks"]["baby"]
+        grown_price = grown_live if grown_live is not None else m["fallbacks"]["grown"]
+        food_price = food_live if food_live is not None else m["fallbacks"]["food"]
+    else:
+        baby_price = grown_price = food_price = 0
 
-    baby_price = baby_live if baby_live is not None else m["fallbacks"]["baby"]
-    grown_price = grown_live if grown_live is not None else m["fallbacks"]["grown"]
-    food_price = food_live if food_live is not None else m["fallbacks"]["food"]
+    mount_live, mount_city = _extract_best_price(rows, m["mount_id"], mode="sell")
     mount_sell_price = mount_live if mount_live is not None else m["fallbacks"]["mount"]
 
     offspring_rate = m["offspring_focus"] if use_focus else m["offspring_base"]
@@ -721,14 +796,17 @@ async def calculate_mount_profit(
                 "name": mat["name"],
                 "qty_total": mat["qty"] * qty,
                 "unit_price": unit_m,
-                "source_city": city_m if live_m else "Estimado",
+                "source_city": city_m if live_m is not None else ("Estimado" if mat["fallback_price"] else "Sin precio AODP"),
                 "subtotal": unit_m * mat["qty"] * qty,
                 "icon_url": icon_url(mat["item_id"], 1),
             }
         )
 
     saddler_fee_unit = (m["nutrition"] * 0.1125) * (station_fee_per_100 / 100.0) * 10.0
-    animal_cost_total = round((breeding_net_unit if flow == "full" else grown_price) * qty)
+    if not m["has_breeding"]:
+        animal_cost_total = 0
+    else:
+        animal_cost_total = round((breeding_net_unit if flow == "full" else grown_price) * qty)
     mats_and_fee_total = round((mats_unit_cost + saddler_fee_unit) * qty)
     total_cost = animal_cost_total + mats_and_fee_total
 
@@ -737,7 +815,7 @@ async def calculate_mount_profit(
     net_profit = net_revenue - total_cost
     roi_pct = round((net_profit / max(1, total_cost)) * 100.0, 1)
     profit_per_day = round(net_profit / m["days"])
-    diff_vs_grown = round((grown_price - breeding_net_unit) * qty)
+    diff_vs_grown = round((grown_price - breeding_net_unit) * qty) if m["has_breeding"] else 0
 
     return {
         "mount": {
@@ -746,21 +824,22 @@ async def calculate_mount_profit(
             "mount_id": m["mount_id"],
             "mount_icon": icon_url(m["mount_id"], 1),
             "sell_price": mount_sell_price,
-            "sell_city": mount_city if mount_live else "Estimado",
+            "sell_city": mount_city if mount_live is not None else ("Estimado" if m["fallbacks"]["mount"] else "Sin precio AODP"),
             "days": m["days"],
+            "has_breeding": m["has_breeding"],
         },
         "breeding": {
             "baby_id": m["baby_id"],
             "baby_name": m["baby_name"],
-            "baby_icon": icon_url(m["baby_id"], 1),
+            "baby_icon": icon_url(m["baby_id"], 1) if m["baby_id"] else "",
             "baby_price": baby_price,
             "grown_id": m["grown_id"],
             "grown_name": m["grown_name"],
-            "grown_icon": icon_url(m["grown_id"], 1),
+            "grown_icon": icon_url(m["grown_id"], 1) if m["grown_id"] else "",
             "grown_price": grown_price,
             "food_id": m["food_id"],
             "food_name": m["food_name"],
-            "food_icon": icon_url(m["food_id"], 1),
+            "food_icon": icon_url(m["food_id"], 1) if m["food_id"] else "",
             "food_qty_total": m["food_per_day"] * m["days"] * qty,
             "food_price": food_price,
             "offspring_rate_pct": round(offspring_rate * 100.0),

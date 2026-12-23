@@ -317,4 +317,63 @@ def test_dynamic_crafting_recipes_extraction_and_math(isolated_db, monkeypatch: 
         assert cr.json()["recipe"]["output_id"] == "T4_2H_LONGBOW_UNDEAD@2"
 
 
+def test_dynamic_mount_search_and_calculation(isolated_db, monkeypatch: pytest.MonkeyPatch):
+    """Valida búsqueda de monturas oficiales y cálculo dinámico con cría y materiales."""
+    import json
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    db.upsert_items_bulk([
+        ("T6_MOUNT_DIREWOLF", "MOUNT_DIREWOLF", 6, 0, "Lobo Terrible", "Direwolf", "Monturas", "", ""),
+        ("T6_FARM_WOLF_GROWN", "FARM_WOLF_GROWN", 6, 0, "Lobo Adulto", "Grown Direwolf", "Cría y Granja", "", ""),
+        ("T6_FARM_WOLF_BABY", "FARM_WOLF_BABY", 6, 0, "Cría de Lobo", "Direwolf Pup", "Cría y Granja", "", ""),
+        ("T6_MEAT", "MEAT", 6, 0, "Carne T6", "T6 Meat", "Recursos y Refinados", "", ""),
+        ("T6_LEATHER", "LEATHER", 6, 0, "Cuero T6", "T6 Leather", "Recursos y Refinados", "", ""),
+    ])
+    db.upsert_recipes_bulk([
+        (
+            "T6_MOUNT_DIREWOLF",
+            "MOUNT_DIREWOLF",
+            6,
+            0,
+            1,
+            1800,
+            "saddler",
+            25.0,
+            300,
+            json.dumps([
+                {"item_id": "T6_FARM_WOLF_GROWN", "qty": 1, "returnable": False},
+                {"item_id": "T6_LEATHER", "qty": 20, "returnable": True},
+            ]),
+        )
+    ])
+
+    async def fake_prices(_server, _ids, **_kwargs):
+        return [
+            {"item_id": "T6_MOUNT_DIREWOLF", "city": "Lymhurst", "quality": 1, "sell_price_min": 350000, "buy_price_max": 0},
+            {"item_id": "T6_FARM_WOLF_GROWN", "city": "Lymhurst", "quality": 1, "sell_price_min": 210000, "buy_price_max": 0},
+            {"item_id": "T6_FARM_WOLF_BABY", "city": "Lymhurst", "quality": 1, "sell_price_min": 180000, "buy_price_max": 0},
+            {"item_id": "T6_MEAT", "city": "Lymhurst", "quality": 1, "sell_price_min": 500, "buy_price_max": 0},
+            {"item_id": "T6_LEATHER", "city": "Martlock", "quality": 1, "sell_price_min": 2500, "buy_price_max": 0},
+        ]
+
+    async def noop_catalog(force: bool = False):
+        return {"status": "cached", "count": db.count_catalog_items()}
+
+    monkeypatch.setattr(clients, "fetch_aodp_prices", fake_prices)
+    monkeypatch.setattr(clients, "ensure_catalog_loaded", noop_catalog)
+
+    with TestClient(app) as client:
+        ms = client.get("/api/mounts/search", params={"q": "Lobo"})
+        assert ms.status_code == 200
+        assert ms.json()["results"][0]["output_id"] == "T6_MOUNT_DIREWOLF"
+        assert ms.json()["results"][0]["has_breeding"] is True
+
+        mc = client.post("/api/mounts/calculate", json={"output_id": "T6_MOUNT_DIREWOLF", "qty": 2, "flow": "full"})
+        assert mc.status_code == 200
+        assert mc.json()["mount"]["mount_id"] == "T6_MOUNT_DIREWOLF"
+        assert mc.json()["mount"]["has_breeding"] is True
+        assert mc.json()["summary"]["total_cost"] > 0
+
+
 

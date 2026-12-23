@@ -35,6 +35,7 @@ const state = {
   craftEnchant: 0,
   craftTotalIndexed: 0,
   mountKey: "swiftclaw_t5",
+  mountOutputId: null,
   mountFlow: "full",
   goldPrice: 0,
   goldLoadedServer: null,
@@ -516,12 +517,13 @@ async function loadCraftingAndMounts() {
         state.mountRecipes = (await apiGet("/api/mounts/recipes")).mounts;
       }
       document.getElementById("mountCards").innerHTML = state.mountRecipes.map((m) => `
-        <button type="button" data-mount="${m.key}" class="w-full text-left p-2.5 rounded-xl transition flex items-center justify-between gap-2 ${m.key === state.mountKey ? "neo-pill border-[#c9a66b]/45" : "glass-subtle"}">
+        <button type="button" data-mount="${m.key}" class="w-full text-left p-2.5 rounded-xl transition flex items-center justify-between gap-2 ${!state.mountOutputId && m.key === state.mountKey ? "neo-pill border-[#c9a66b]/45" : "glass-subtle"}">
           <span class="text-xs font-semibold truncate">${m.name}</span>
           <span class="text-[11px] font-mono text-muted">${m.days}d</span>
         </button>
       `).join("");
       document.querySelectorAll("button[data-mount]").forEach((b) => b.addEventListener("click", () => {
+        state.mountOutputId = null;
         state.mountKey = b.dataset.mount;
         loadCraftingAndMounts();
       }));
@@ -533,6 +535,7 @@ async function loadCraftingAndMounts() {
 
       const res = await apiPost("/api/mounts/calculate", {
         mount_key: state.mountKey,
+        output_id: state.mountOutputId,
         server: state.server,
         premium: state.premium,
         flow: state.mountFlow,
@@ -541,8 +544,19 @@ async function loadCraftingAndMounts() {
         station_fee_per_100: Number(document.getElementById("mountFee").value) || 0,
       });
 
+      if (res.summary.flow !== state.mountFlow) {
+        state.mountFlow = res.summary.flow;
+        document.querySelectorAll(".mount-flow-btn").forEach((b) => {
+          const active = b.dataset.mflow === state.mountFlow;
+          b.className = `mount-flow-btn py-1.5 px-2 rounded-lg font-medium transition ${active ? "neo-pill text-brass font-bold" : "bg-[#141a23] text-muted"}`;
+        });
+      }
+
+      const missingMount = res.mount.sell_city === "Sin precio AODP" || res.saddler.materials.some((m) => m.source_city === "Sin precio AODP");
       const hasMountEst = res.mount.sell_city === "Estimado" || res.saddler.materials.some((m) => m.source_city === "Estimado");
-      if (hasMountEst) {
+      if (missingMount) {
+        showNotice("AODP no reportó órdenes recientes para esta montura o algunos de sus materiales.", "warn");
+      } else if (hasMountEst) {
         showNotice("Algunos precios de montura/materiales usan valores estimados porque AODP no tuvo órdenes recientes.", "warn");
       } else {
         hideNotice();
@@ -550,36 +564,45 @@ async function loadCraftingAndMounts() {
 
       const b = res.breeding;
       document.getElementById("mountHeaderTitle").textContent = `${res.mount.name} (${res.summary.qty}×)`;
-      document.getElementById("mountAdviceText").textContent = b.diff_vs_grown > 0
-        ? `Criar desde cría ahorra +${fmt(b.diff_vs_grown)} s frente a comprar adulto directo.`
-        : `Comprar animal adulto ahorra +${fmt(Math.abs(b.diff_vs_grown))} s frente a criar desde cría.`;
+      document.getElementById("mountAdviceText").textContent = !res.mount.has_breeding
+        ? "Esta montura se arma directo desde sus materiales (sin etapa de cría en isla)."
+        : b.diff_vs_grown > 0
+          ? `Criar desde cría ahorra +${fmt(b.diff_vs_grown)} s frente a comprar adulto directo.`
+          : `Comprar animal adulto ahorra +${fmt(Math.abs(b.diff_vs_grown))} s frente a criar desde cría.`;
 
-      document.getElementById("mountStep1").innerHTML = state.mountFlow === "full" ? `
-        <div class="text-[10px] uppercase text-muted">1. Pastizal / Perrera (${res.mount.days}d)</div>
-        <div class="flex items-center gap-2"><div class="w-8 h-8 neo-well rounded-lg p-0.5 shrink-0">${imgTag(b.baby_icon, b.baby_name)}</div><div class="text-xs font-semibold truncate">${res.summary.qty}× ${b.baby_name}</div></div>
-        <div class="flex items-center gap-2"><div class="w-8 h-8 neo-well rounded-lg p-0.5 shrink-0">${imgTag(b.food_icon, b.food_name)}</div><div class="text-[11px] text-muted">${b.food_qty_total}× ${b.food_name}</div></div>
-        <div class="pt-1.5 border-t border-white/10 text-[11px] flex justify-between font-semibold"><span>Cría neta (${b.offspring_rate_pct}%):</span><span class="font-mono">${fmt(b.animal_cost_total)} s</span></div>
-      ` : `
-        <div class="text-[10px] uppercase text-muted">1. Compra Animal Adulto</div>
-        <div class="flex items-center gap-2.5"><div class="w-10 h-10 neo-well rounded-xl p-1 shrink-0">${imgTag(b.grown_icon, b.grown_name)}</div><div><div class="text-xs font-semibold">${res.summary.qty}× ${b.grown_name}</div><div class="text-[11px] text-muted">${fmt(b.grown_price)} s/u</div></div></div>
-        <div class="pt-1.5 border-t border-white/10 flex justify-between text-xs font-semibold"><span>Total animal:</span><span class="font-mono">${fmt(b.animal_cost_total)} s</span></div>
-      `;
+      document.getElementById("mountStep1").innerHTML = !res.mount.has_breeding
+        ? `
+          <div class="text-[10px] uppercase text-muted">1. Sin etapa de cría</div>
+          <div class="text-xs text-muted py-2">Esta montura no usa cría de isla; pasa directo al armado en el paso 2.</div>
+        `
+        : state.mountFlow === "full" ? `
+          <div class="text-[10px] uppercase text-muted">1. Cría de Animal (${res.mount.days}d)</div>
+          <div class="flex items-center gap-2"><div class="w-8 h-8 neo-well rounded-lg p-0.5 shrink-0">${imgTag(b.baby_icon, b.baby_name)}</div><div class="text-xs font-semibold truncate">${res.summary.qty}× ${b.baby_name}</div></div>
+          <div class="flex items-center gap-2"><div class="w-8 h-8 neo-well rounded-lg p-0.5 shrink-0">${imgTag(b.food_icon, b.food_name)}</div><div class="text-[11px] text-muted">${b.food_qty_total}× ${b.food_name}</div></div>
+          <div class="pt-1.5 border-t border-white/10 text-[11px] flex justify-between font-semibold"><span>Cría neta (${b.offspring_rate_pct}%):</span><span class="font-mono">${fmt(b.animal_cost_total)} s</span></div>
+        ` : `
+          <div class="text-[10px] uppercase text-muted">1. Animal Adulto</div>
+          <div class="flex items-center gap-2.5"><div class="w-10 h-10 neo-well rounded-xl p-1 shrink-0">${imgTag(b.grown_icon, b.grown_name)}</div><div><div class="text-xs font-semibold">${res.summary.qty}× ${b.grown_name}</div><div class="text-[11px] text-muted">${fmt(b.grown_price)} s/u</div></div></div>
+          <div class="pt-1.5 border-t border-white/10 flex justify-between text-xs font-semibold"><span>Total animal:</span><span class="font-mono">${fmt(b.animal_cost_total)} s</span></div>
+        `;
 
       document.getElementById("mountStep2").innerHTML = `
-        <div class="text-[10px] uppercase text-muted">2. Talabartería</div>
+        <div class="text-[10px] uppercase text-muted">2. Armar Montura</div>
         ${res.saddler.materials.map((m) => `<div class="flex items-center justify-between gap-2 text-[11px]"><div class="flex items-center gap-2 min-w-0"><div class="w-7 h-7 neo-well rounded-lg p-0.5 shrink-0">${imgTag(m.icon_url, m.name)}</div><span class="truncate">${m.qty_total}× ${m.name}</span></div><span class="font-mono shrink-0">${fmt(m.subtotal)} s</span></div>`).join("")}
         <div class="pt-1.5 border-t border-white/10 flex justify-between text-[11px]"><span>Fee estación:</span><span class="font-mono">${fmt(res.saddler.station_fee_total)} s</span></div>
       `;
 
       document.getElementById("mountStep3").innerHTML = `
         <div class="text-[10px] uppercase text-muted">3. Montura Final</div>
-        <div class="flex items-center gap-2.5"><div class="w-10 h-10 neo-well rounded-xl p-1 shrink-0">${imgTag(res.mount.mount_icon, res.mount.name)}</div><div><div class="text-xs font-bold">${res.summary.qty}× ${res.mount.name}</div><div class="text-[11px] text-muted">${res.mount.sell_city} (${fmt(res.mount.sell_price)} s/u)</div></div></div>
+        <div class="flex items-center gap-2.5"><div class="w-10 h-10 neo-well rounded-xl p-1 shrink-0">${imgTag(res.mount.mount_icon, res.mount.name)}</div><div><div class="text-xs font-bold">${res.summary.qty}× ${res.mount.name}</div><div class="text-[11px] text-muted">${res.mount.sell_city} (${res.mount.sell_price ? fmt(res.mount.sell_price) + " s/u" : "Sin orden AODP"})</div></div></div>
         <div class="pt-1.5 border-t border-white/10 flex justify-between text-xs font-semibold"><span>Venta Neta:</span><span class="font-mono text-sage">${fmt(res.summary.net_revenue)} s</span></div>
       `;
 
       document.getElementById("mountTotalCost").textContent = `${fmt(res.summary.total_cost)} s`;
       document.getElementById("mountTotalRev").textContent = `${fmt(res.summary.net_revenue)} s`;
-      document.getElementById("mountPerDay").textContent = `${res.summary.profit_per_day >= 0 ? "+" : ""}${fmt(res.summary.profit_per_day)} s/d`;
+      document.getElementById("mountPerDay").textContent = res.mount.has_breeding
+        ? `${res.summary.profit_per_day >= 0 ? "+" : ""}${fmt(res.summary.profit_per_day)} s/d`
+        : "N/A";
       const mnp = document.getElementById("mountNetProfit");
       mnp.textContent = `${res.summary.net_profit >= 0 ? "+" : ""}${fmt(res.summary.net_profit)} s`;
       mnp.className = `text-sm sm:text-base font-bold tabular-nums mt-1 ${res.summary.net_profit >= 0 ? "text-sage" : "text-terracotta"}`;
@@ -852,6 +875,9 @@ document.addEventListener("click", (e) => {
   const cs = document.getElementById("craftSearchInput");
   const cd = document.getElementById("craftSearchDropdown");
   if (cs && cd && !cs.contains(e.target) && !cd.contains(e.target)) cd.classList.add("hidden");
+  const ms = document.getElementById("mountSearchInput");
+  const md = document.getElementById("mountSearchDropdown");
+  if (ms && md && !ms.contains(e.target) && !md.contains(e.target)) md.classList.add("hidden");
 });
 
 function renderCraftVariantControls() {
@@ -960,6 +986,45 @@ if (craftSearchInput && craftSearchDropdown) {
   });
 }
 
+let mountSearchTimer = null;
+const mountSearchInput = document.getElementById("mountSearchInput");
+const mountSearchDropdown = document.getElementById("mountSearchDropdown");
+if (mountSearchInput && mountSearchDropdown) {
+  mountSearchInput.addEventListener("input", () => {
+    const q = mountSearchInput.value.trim();
+    clearTimeout(mountSearchTimer);
+    if (!q) {
+      mountSearchDropdown.classList.add("hidden");
+      return;
+    }
+    mountSearchTimer = setTimeout(async () => {
+      try {
+        const data = await apiGet(`/api/mounts/search?q=${encodeURIComponent(q)}&limit=18`);
+        mountSearchDropdown.innerHTML = data.results.length ? data.results.map((r) => `
+          <button type="button" data-mpick="${r.output_id}" data-mbreed="${r.has_breeding ? "1" : "0"}" class="w-full text-left px-3 py-2 rounded-xl hover:bg-white/10 flex items-center justify-between gap-2 transition">
+            <div class="min-w-0">
+              <div class="text-xs font-semibold truncate">${r.name_es} <span class="text-muted font-normal">/ ${r.name_en}</span></div>
+              <div class="text-[10px] text-muted">T${r.tier}${r.enchant ? "." + r.enchant : ""} · ${r.has_breeding ? "Cría + Armado" : "Solo Armar"}</div>
+            </div>
+            <span class="text-[11px] font-mono text-brass shrink-0">Elegir →</span>
+          </button>
+        `).join("") : `<div class="p-3 text-xs text-muted">Sin monturas encontradas para "${q}".</div>`;
+        mountSearchDropdown.classList.remove("hidden");
+        mountSearchDropdown.querySelectorAll("[data-mpick]").forEach((b) => b.addEventListener("click", () => {
+          state.mountOutputId = b.dataset.mpick;
+          state.mountFlow = b.dataset.mbreed === "1" ? "full" : "saddler";
+          mountSearchDropdown.classList.add("hidden");
+          mountSearchInput.value = "";
+          loadCraftingAndMounts();
+        }));
+      } catch (err) {
+        mountSearchDropdown.innerHTML = `<div class="p-3 text-xs text-terracotta">Error buscando monturas: ${err.message}</div>`;
+        mountSearchDropdown.classList.remove("hidden");
+      }
+    }, 220);
+  });
+}
+
 document.querySelectorAll(".quick-pick").forEach((b) => b.addEventListener("click", () => {
   state.familyKey = b.dataset.quick;
   state.tier = Number(b.dataset.tier);
@@ -1026,8 +1091,16 @@ document.querySelectorAll(".arb-tier-btn").forEach((b) => b.addEventListener("cl
 document.getElementById("arbAgeFilter").addEventListener("change", loadArbitrage);
 document.querySelectorAll(".craft-mode-btn").forEach((b) => b.addEventListener("click", () => { state.craftMode = b.dataset.craftmode; loadCraftingAndMounts(); }));
 document.querySelectorAll(".mount-flow-btn").forEach((b) => b.addEventListener("click", () => { state.mountFlow = b.dataset.mflow; loadCraftingAndMounts(); }));
-["craftRrr", "craftQty", "craftFee", "journalToggle", "mountFocusToggle", "mountQty", "mountFee"].forEach((id) => {
+["craftRrr", "journalToggle", "mountFocusToggle"].forEach((id) => {
   document.getElementById(id).addEventListener("change", loadCraftingAndMounts);
+});
+let liveCalcTimer = null;
+["craftQty", "craftFee", "mountQty", "mountFee"].forEach((id) => {
+  const el = document.getElementById(id);
+  el.addEventListener("input", () => {
+    clearTimeout(liveCalcTimer);
+    liveCalcTimer = setTimeout(loadCraftingAndMounts, 150);
+  });
 });
 document.getElementById("goldInputAmt").addEventListener("input", updateGoldConverter);
 document.querySelectorAll(".btype-btn").forEach((b) => b.addEventListener("click", () => { state.buildType = b.dataset.btype; loadBuilds(); }));

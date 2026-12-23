@@ -65,6 +65,7 @@ class CraftingCalcRequest(BaseModel):
 
 class MountCalcRequest(BaseModel):
     mount_key: str = "swiftclaw_t5"
+    output_id: str | None = None
     server: str = "west"
     premium: bool = True
     flow: Literal["full", "saddler"] = "full"
@@ -238,14 +239,25 @@ async def calc_crafting(req: CraftingCalcRequest):
 
 @app.get("/api/mounts/recipes")
 async def list_mount_recipes():
-    """Lista las monturas configuradas para cría y talabartería."""
+    """Lista los atajos de monturas más comunes para cría y creación."""
     return {"mounts": services.MOUNT_RECIPES}
+
+
+@app.get("/api/mounts/search")
+async def search_mounts(q: str = Query(..., min_length=1), limit: int = Query(20, ge=1, le=50)):
+    """Busca cualquier montura crafteable de Albion Online."""
+    if db.count_crafting_recipes() == 0:
+        await clients.ensure_recipes_loaded(force=False)
+    return {"query": q, "results": db.search_craftable_mounts(q, limit=limit)}
 
 
 @app.post("/api/mounts/calculate")
 async def calc_mounts(req: MountCalcRequest):
-    """Calcula rentabilidad de cría en pastizal/perrera + talabartería."""
-    return await services.calculate_mount_profit(**req.model_dump())
+    """Calcula rentabilidad de cría + armado de monturas."""
+    try:
+        return await services.calculate_mount_profit(**req.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.get("/api/gold")

@@ -1,4 +1,4 @@
-const SHELL_CACHE = "albion-suite-shell-v2";
+const SHELL_CACHE = "albion-suite-shell-v3";
 const ICON_CACHE = "albion-icons-v1";
 const SHELL_ASSETS = ["/", "/static/index.html", "/static/app.js", "/static/manifest.json", "/static/icon.svg"];
 
@@ -42,8 +42,24 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Stale-while-revalidate para el shell local y Tailwind CDN
-  if (url.origin === self.location.origin || url.hostname === "cdn.tailwindcss.com") {
+  // Network-first para el shell local (evita servir versiones viejas tras actualizar la app)
+  if (url.origin === self.location.origin) {
+    event.respondWith(
+      fetch(event.request)
+        .then((resp) => {
+          if (resp.ok) {
+            const copy = resp.clone();
+            caches.open(SHELL_CACHE).then((cache) => cache.put(event.request, copy)).catch(() => {});
+          }
+          return resp;
+        })
+        .catch(() => caches.open(SHELL_CACHE).then((cache) => cache.match(event.request)))
+    );
+    return;
+  }
+
+  // Stale-while-revalidate solo para Tailwind CDN externo
+  if (url.hostname === "cdn.tailwindcss.com") {
     event.respondWith(
       caches.open(SHELL_CACHE).then(async (cache) => {
         const cached = await cache.match(event.request);
