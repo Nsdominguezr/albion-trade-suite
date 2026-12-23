@@ -80,23 +80,41 @@ pip install -r requirements.txt
 ```
 *(Si PowerShell bloquea scripts, usa CMD normal y ejecuta `.venv\Scripts\activate.bat`)*.
 
-### Paso 3: Iniciar la aplicación
+### Paso 3: Iniciar la aplicación (modo fácil en 1 clic o manual)
 
-Con el entorno virtual activado (verás `(.venv)` al inicio de tu terminal):
+* **Opción rápida (crea el entorno, instala dependencias y habilita Wi-Fi automáticamente):**
+  * **Linux / macOS:** `./start.sh`
+  * **Windows:** doble clic en `start.bat`
+* **Opción manual (con `.venv` activado):**
+  ```bash
+  uvicorn app.main:app --host 0.0.0.0 --port 8000
+  ```
+* **Modo App de Escritorio (ventana nativa sin navegador):**
+  ```bash
+  pip install -r requirements-desktop.txt
+  python desktop.py
+  ```
 
-```bash
-uvicorn app.main:app --reload
-```
+### Paso 4: Abrir en PC, Celular (Wi-Fi) o instalar como App (PWA)
 
-### Paso 4: Abrir en tu navegador
+1. En tu PC entra a: **`http://127.0.0.1:8000`** *(o usa `python desktop.py` para abrirla como ventana propia)*.
+2. **En tu celular por Wi-Fi:** pulsa el botón **`Móvil (Wi-Fi)`** arriba a la derecha, escanea el **código QR** con tu teléfono (conectado al mismo Wi-Fi) y úsalo desde el móvil.
+3. **Instalar como App (PWA):** en Chrome, Brave o Edge (PC o Android), pulsa **"Instalar Albion Trade Suite"** para tener ícono y ventana independiente.
 
-1. Abre Chrome, Brave, Firefox o Edge y entra a: **`http://127.0.0.1:8000`**
-2. **Primer arranque:** la primera vez tardará unos segundos descargando automáticamente el catálogo oficial de objetos desde `ao-bin-dumps` hacia la carpeta local `data/albion_local.db` (esta carpeta se crea sola y no se sube a GitHub).
-3. *(Opcional — abrir desde tu celular)*: si quieres consultar los precios desde tu teléfono en la misma red Wi-Fi, arranca el servidor así:
+### ¿Y si no tienes PC? (100% en Android vía Termux)
+
+Puedes correr todo el proyecto directamente dentro de tu teléfono Android sin necesidad de PC:
+
+1. Instala **[Termux](https://f-droid.org/packages/com.termux/)** *(recomendado desde F-Droid o GitHub oficial, no la versión antigua de Play Store)*.
+2. Dentro de Termux ejecuta:
    ```bash
-   uvicorn app.main:app --host 0.0.0.0 --port 8000
+   pkg update && pkg upgrade -y
+   pkg install -y python git
+   git clone https://github.com/Nsdominguezr/albion-trade-suite.git
+   cd albion-trade-suite
+   ./start.sh
    ```
-   y entra desde tu celular a `http://TU_IP_LOCAL:8000` (por ejemplo `http://192.168.1.50:8000`).
+3. Abre Chrome o Brave en tu Android, entra a **`http://127.0.0.1:8000`** y pulsa **"Añadir a pantalla de inicio / Instalar app"**.
 
 ---
 
@@ -214,6 +232,7 @@ Cubren parseo de `UniqueName`, búsqueda bilingüe `ES-ES` + `EN-US`, tasas de i
 
 Actualmente el proyecto corre como aplicación web local servida por FastAPI, pero su arquitectura desacoplada permite empaquetarlo como **aplicación instalable** para distribuir en *GitHub Releases* sin reescribir la lógica:
 
-- [ ] **Modo PWA (Instalable en PC y Móvil):** Añadir `manifest.json` y *Service Worker* para instalarlo desde el navegador como ventana independiente.
-- [ ] **Ejecutable nativo de escritorio (`.exe` / `.AppImage`):** Envolver el backend Python + FastAPI dentro de **PyWebView** y empaquetarlo con **PyInstaller** (o **Tauri** como *sidecar*) para abrirlo con doble clic sin usar la terminal.
-- [ ] **Scripts de arranque en 1 clic:** Añadir `start.bat` (Windows) y `start.sh` (Linux/macOS) para automatizar la creación del `.venv` y apertura automática del navegador.
+- [x] **Modo PWA (Instalable en PC y Móvil):** `static/manifest.json` y `static/sw.js` listos para instalar desde el navegador.
+- [x] **Lanzador nativo de escritorio (`desktop.py`):** Ventana propia con **PyWebView** y soporte opcional de **PyInstaller** (`requirements-desktop.txt`).
+- [x] **Scripts de arranque en 1 clic + QR Wi-Fi:** `start.bat` (Windows), `start.sh` (Linux/macOS/Termux) y modal **`Móvil (Wi-Fi)`**.
+- [ ] **GitHub Actions Releases:** Compilación automática de `.exe` (Windows) y binario Linux al crear un tag.

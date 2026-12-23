@@ -78,23 +78,39 @@ pip install -r requirements.txt
 ```
 *(If PowerShell blocks script execution, use CMD and run `.venv\Scripts\activate.bat`)*.
 
-### Step 3: Start the local server
+### Step 3: Start the app (1-click or manual)
 
-With the virtual environment active (you will see `(.venv)` in your prompt):
+* **Quick launch (auto-creates `.venv`, installs packages, and enables Wi-Fi access):**
+  * **Linux / macOS:** `./start.sh`
+  * **Windows:** double-click `start.bat`
+* **Manual launch (with `.venv` active):**
+  ```bash
+  uvicorn app.main:app --host 0.0.0.0 --port 8000
+  ```
+* **Native Desktop App mode (standalone window):**
+  ```bash
+  pip install -r requirements-desktop.txt
+  python desktop.py
+  ```
 
-```bash
-uvicorn app.main:app --reload
-```
+### Step 4: Open on PC, Phone (Wi-Fi), or install as PWA
 
-### Step 4: Open in your browser
+1. On your PC open: **`http://127.0.0.1:8000`** *(or use `python desktop.py` for a native window)*.
+2. **On your phone over Wi-Fi:** click **`Móvil (Wi-Fi)`** in the top bar and scan the **QR code** with your phone on the same Wi-Fi network.
+3. **Install as App (PWA):** in Chrome, Brave, or Edge (PC or Android), click **"Install Albion Trade Suite"** for a dedicated app icon and standalone window.
 
-1. Open Chrome, Brave, Firefox, or Edge and go to: **`http://127.0.0.1:8000`**
-2. **First launch:** the first startup takes a few seconds to download and index the official bilingual item catalog from `ao-bin-dumps` into `data/albion_local.db` (created locally and ignored by Git).
-3. *(Optional — access from your phone on the same Wi-Fi)*: start the server with:
+### Running 100% on Android (No PC required, via Termux)
+
+1. Install **[Termux](https://f-droid.org/packages/com.termux/)** *(recommended from F-Droid or official GitHub releases)*.
+2. Inside Termux run:
    ```bash
-   uvicorn app.main:app --host 0.0.0.0 --port 8000
+   pkg update && pkg upgrade -y
+   pkg install -y python git
+   git clone https://github.com/Nsdominguezr/albion-trade-suite.git
+   cd albion-trade-suite
+   ./start.sh
    ```
-   then open `http://YOUR_LOCAL_IP:8000` on your phone browser.
+3. Open Chrome/Brave on Android, go to **`http://127.0.0.1:8000`**, and tap **"Install app / Add to Home screen"**.
 
 ---
 
@@ -200,6 +216,7 @@ pytest -v
 
 ## Roadmap (Desktop / Standalone App)
 
-- [ ] **PWA Support (PC & Mobile installable):** Add `manifest.json` and a minimal Service Worker.
-- [ ] **Standalone Desktop Binary (`.exe` / `.AppImage`):** Wrap FastAPI inside **PyWebView** + **PyInstaller** (or **Tauri** sidecar) for double-click GitHub Releases.
-- [ ] **One-click launch scripts:** Add `start.bat` (Windows) and `start.sh` (Linux/macOS).
+- [x] **PWA Support (PC & Mobile installable):** `static/manifest.json` and `static/sw.js` ready to install from any modern browser.
+- [x] **Desktop Window Launcher (`desktop.py`):** Standalone native window via **PyWebView** with optional **PyInstaller** support (`requirements-desktop.txt`).
+- [x] **One-click launch scripts + Wi-Fi QR:** `start.bat` (Windows), `start.sh` (Linux/macOS/Termux), and **`Móvil (Wi-Fi)`** QR modal.
+- [ ] **GitHub Actions Releases:** Automated `.exe` (Windows) and Linux binary builds on tag release.

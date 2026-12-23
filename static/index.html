@@ -3,6 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0c1016" />
+  <link rel="manifest" href="/static/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
   <title>Albion Trade Suite — Dashboard Local</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <style>
@@ -139,6 +142,10 @@
 
           <button id="syncCatalogBtn" type="button" title="Sincronizar catálogo ES/EN desde ao-bin-dumps" class="neo-pill px-3 py-2 rounded-xl text-[11px] sm:text-xs font-medium text-muted hover:text-white transition">
             Catálogo
+          </button>
+
+          <button id="wifiModalBtn" type="button" title="Abrir en celular por Wi-Fi" class="neo-pill px-3 py-2 rounded-xl text-[11px] sm:text-xs font-medium text-brass hover:brightness-110 transition">
+            Móvil (Wi-Fi)
           </button>
 
           <button id="refreshBtn" type="button" class="neo-pill px-3 py-2 rounded-xl text-[11px] sm:text-xs font-semibold hover:brightness-110 active:scale-95 transition flex items-center gap-1.5 border border-[#c9a66b]/40">
@@ -534,6 +541,25 @@
       <div id="buildsGrid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"></div>
     </section>
 
+  </div>
+
+  <!-- Modal Móvil Wi-Fi + QR + PWA -->
+  <div id="wifiModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm">
+    <div class="glass-panel rounded-2xl p-5 max-w-sm w-full space-y-4 text-center relative">
+      <button id="closeWifiModal" type="button" class="absolute top-3.5 right-3.5 text-muted hover:text-white text-sm px-2 py-1">✕</button>
+      <div>
+        <h3 class="text-sm font-bold">Abrir en Celular (Wi-Fi)</h3>
+        <p class="text-xs text-muted mt-0.5">Escanea el QR con tu teléfono conectado al mismo Wi-Fi.</p>
+      </div>
+      <div id="wifiQrBox" class="flex justify-center py-1"></div>
+      <div class="neo-well rounded-xl p-2.5 flex items-center justify-between gap-2 text-xs">
+        <span id="wifiLanUrl" class="font-mono text-brass truncate">—</span>
+        <button id="copyWifiUrlBtn" type="button" class="neo-pill px-2.5 py-1 rounded-lg text-[11px] shrink-0">Copiar</button>
+      </div>
+      <p class="text-[11px] text-muted leading-relaxed">
+        Asegúrate de haber iniciado el servidor en modo red local (<code class="font-mono text-white">./start.sh</code>, <code class="font-mono text-white">start.bat</code> o <code class="font-mono text-white">--host 0.0.0.0</code>). Una vez abierto en Chrome/Brave móvil, puedes darle a <strong>"Instalar app"</strong>.
+      </p>
+    </div>
   </div>
 
   <script src="/static/app.js"></script>

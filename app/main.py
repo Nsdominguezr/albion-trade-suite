@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from pathlib import Path
+import socket
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+import qrcode
 
 from app import clients, db, services
 
@@ -71,6 +73,62 @@ async def index():
     if index_file.exists():
         return FileResponse(index_file)
     return HTMLResponse("<h1>Albion Trade Suite Backend OK</h1><p>Frontend pendiente de instalar en static/index.html.</p>")
+
+
+@app.get("/sw.js")
+async def service_worker():
+    """Expone el Service Worker en la raíz para habilitar instalación PWA."""
+    sw_file = STATIC_DIR / "sw.js"
+    if sw_file.exists():
+        return FileResponse(sw_file, media_type="application/javascript")
+    raise HTTPException(status_code=404, detail="sw.js no encontrado.")
+
+
+def detect_lan_ip() -> str:
+    """Detecta la IP local de red LAN sin enviar tráfico externo real."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("8.8.8.8", 80))
+        return sock.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        sock.close()
+
+
+def build_qr_svg(url: str) -> str:
+    """Genera un código QR vectorial SVG nítido sin dependencias externas."""
+    qr = qrcode.QRCode(border=2, box_size=1)
+    qr.add_data(url)
+    qr.make(fit=True)
+    matrix = qr.get_matrix()
+    size = len(matrix)
+    rects = [
+        f'<rect x="{x}" y="{y}" width="1" height="1"/>'
+        for y, row in enumerate(matrix)
+        for x, cell in enumerate(row)
+        if cell
+    ]
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {size}" '
+        f'class="w-44 h-44 rounded-xl bg-white p-2 text-slate-900" shape-rendering="crispEdges">'
+        f'<rect width="{size}" height="{size}" fill="#ffffff"/>'
+        f'<g fill="#0c1016">{"".join(rects)}</g></svg>'
+    )
+
+
+@app.get("/api/network-info")
+async def network_info(request: Request):
+    """Devuelve la URL de red local (Wi-Fi) y su código QR para abrir desde el celular."""
+    lan_ip = detect_lan_ip()
+    port = request.url.port or 8000
+    lan_url = f"http://{lan_ip}:{port}"
+    return {
+        "lan_ip": lan_ip,
+        "port": port,
+        "lan_url": lan_url,
+        "qr_svg": build_qr_svg(lan_url),
+    }
 
 
 @app.get("/api/health")

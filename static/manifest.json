@@ -1,0 +1,17 @@
+{
+  "name": "Albion Trade Suite",
+  "short_name": "Albion Suite",
+  "description": "Dashboard local de mercado, arbitraje, crafteo, monturas y builds para Albion Online.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0c1016",
+  "theme_color": "#0c1016",
+  "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

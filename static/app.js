@@ -685,5 +685,35 @@ window.addEventListener("resize", () => {
   }
 });
 
+const wifiModal = document.getElementById("wifiModal");
+document.getElementById("wifiModalBtn").addEventListener("click", async () => {
+  wifiModal.classList.remove("hidden");
+  document.getElementById("wifiQrBox").innerHTML = `<span class="text-xs text-muted">Generando QR...</span>`;
+  try {
+    const info = await apiGet("/api/network-info");
+    document.getElementById("wifiQrBox").innerHTML = info.qr_svg;
+    document.getElementById("wifiLanUrl").textContent = info.lan_url;
+  } catch (err) {
+    document.getElementById("wifiQrBox").innerHTML = `<span class="text-xs text-terracotta">${err.message}</span>`;
+  }
+});
+document.getElementById("closeWifiModal").addEventListener("click", () => wifiModal.classList.add("hidden"));
+wifiModal.addEventListener("click", (e) => {
+  if (e.target === wifiModal) wifiModal.classList.add("hidden");
+});
+document.getElementById("copyWifiUrlBtn").addEventListener("click", async () => {
+  const url = document.getElementById("wifiLanUrl").textContent;
+  if (navigator.clipboard && url) {
+    await navigator.clipboard.writeText(url);
+    document.getElementById("copyWifiUrlBtn").textContent = "Copiado";
+    setTimeout(() => { document.getElementById("copyWifiUrlBtn").textContent = "Copiar"; }, 1500);
+  }
+});
+
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
+}
+
 loadHealth();
 refreshActiveTab();
+

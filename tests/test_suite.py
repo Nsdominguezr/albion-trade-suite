@@ -172,3 +172,17 @@ def test_fastapi_endpoints(isolated_db, monkeypatch: pytest.MonkeyPatch):
         assert r_mount.status_code == 200
         assert r_mount.json()["summary"]["qty"] == 2
 
+        r_net = client.get("/api/network-info")
+        assert r_net.status_code == 200
+        net_json = r_net.json()
+        assert net_json["lan_url"].startswith("http://")
+        assert "<svg" in net_json["qr_svg"]
+
+        r_manifest = client.get("/static/manifest.json")
+        assert r_manifest.status_code == 200
+        assert r_manifest.json()["display"] == "standalone"
+
+        r_sw = client.get("/sw.js")
+        assert r_sw.status_code == 200
+
+
