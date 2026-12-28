@@ -191,16 +191,37 @@ async def get_arbitrage(
     premium: bool = True,
     tier: int | None = Query(None, ge=4, le=8),
     max_age: int = Query(180, ge=1, le=10080),
+    strategy: Literal["bm_instant", "caerleon_sell", "royal_to_royal", "all"] = "bm_instant",
+    category: Literal["all", "weapons", "armor", "bags"] = "all",
+    buy_mode: Literal["direct", "buy_order"] = "direct",
+    budget: int = Query(2_000_000, ge=10_000, le=500_000_000),
+    max_weight: float = Query(1250.0, ge=10.0, le=50_000.0),
+    min_vol: float = Query(0.0, ge=0.0, le=10000.0),
+    reliable_only: bool = False,
 ):
-    """Escanea rutas rentables entre ciudades y Black Market."""
+    """Escanea rutas rentables con liquidez 7d, detección de anomalías y cálculo de lote."""
     try:
         items = await services.scan_arbitrage(
             server=server,
             premium=premium,
             tier_filter=tier,
             max_age_minutes=max_age,
+            strategy=strategy,
+            category=category,
+            buy_mode=buy_mode,
+            budget=budget,
+            max_weight=max_weight,
+            min_daily_vol=min_vol,
+            reliable_only=reliable_only,
         )
-        return {"server": clients.validate_server(server), "premium": premium, "results": items}
+        return {
+            "server": clients.validate_server(server),
+            "premium": premium,
+            "strategy": strategy,
+            "category": category,
+            "buy_mode": buy_mode,
+            "results": items,
+        }
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Error consultando arbitraje en AODP: {exc}") from exc
 

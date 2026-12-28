@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import math
 from typing import Any
 
 from app import clients, db
@@ -345,41 +346,109 @@ async def get_item_market_view(
     }
 
 
+_ROYAL_SAFE_HUBS = {"Fort Sterling", "Lymhurst", "Bridgewatch", "Martlock", "Thetford"}
+_QUALITY_NAMES = {1: "Normal", 2: "Bueno", 3: "Sobresaliente", 4: "Excelente", 5: "Obra Maestra"}
+
+
+def _parse_iso_dt(raw: str | None) -> datetime | None:
+    if not raw or str(raw).startswith("0001-"):
+        return None
+    try:
+        dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _summarize_7d_history(blocks: list[dict[str, Any]]) -> dict[tuple[str, int, str], dict[str, int | float]]:
+    """Extrae volumen promedio diario real de los últimos 7 días y precio medio ponderado."""
+    cutoff = datetime.now(timezone.utc) - timedelta(days=7)
+    stats: dict[tuple[str, int, str], dict[str, int | float]] = {}
+    for blk in blocks:
+        iid = str(blk.get("item_id") or "")
+        qual = int(blk.get("quality") or 1)
+        loc = str(blk.get("location") or "")
+        if not iid or not loc:
+            continue
+        pts = blk.get("data") or []
+        recent = []
+        for p in pts:
+            dt = _parse_iso_dt(p.get("timestamp"))
+            if dt and dt >= cutoff and int(p.get("item_count") or 0) > 0:
+                recent.append(p)
+        vol_7d = sum(int(p.get("item_count") or 0) for p in recent)
+        weighted_sum = sum(int(p.get("avg_price") or 0) * int(p.get("item_count") or 0) for p in recent)
+        hist_avg = round(weighted_sum / vol_7d) if vol_7d > 0 else 0
+        stats[(iid, qual, loc)] = {
+            "vol_7d": vol_7d,
+            "daily_vol": round(vol_7d / 7.0, 1),
+            "hist_avg_price": hist_avg,
+        }
+    return stats
+
+
 async def scan_arbitrage(
     server: str = "west",
     premium: bool = True,
     tier_filter: int | None = None,
     max_age_minutes: int = 180,
+    strategy: str = "bm_instant",
+    category: str = "all",
+    buy_mode: str = "direct",
+    budget: int = 2_000_000,
+    max_weight: float = 1250.0,
+    min_daily_vol: float = 0.0,
+    reliable_only: bool = False,
 ) -> list[dict[str, Any]]:
-    """Escanea oportunidades de arbitraje entre las 8 ubicaciones con cálculo neto y Silver/kg."""
+    """Escáner v2 de flipping y Black Market con calidad estricta, historial 7d y control de riesgo."""
     srv = clients.validate_server(server)
-    targets = [
-        t for t in ARBITRAGE_UNIVERSE
-        if tier_filter is None or t["tier"] == tier_filter
-    ]
-    if not targets:
-        return []
+    budget = max(10_000, int(budget or 2_000_000))
 
+    db_candidates = db.get_arbitrage_candidates(category=category, tier=tier_filter, limit=140, budget=budget)
     item_map: dict[str, dict[str, Any]] = {}
-    for t in targets:
-        variants = db.get_family_variants(t["family_key"])
-        match = next(
-            (v for v in variants if v["tier"] == t["tier"] and v["enchant"] == t["enchant"]),
-            None,
-        )
-        uname = match["unique_name"] if match else build_variant_id(t["family_key"], t["tier"], t["enchant"])
-        item_map[uname] = {
-            **t,
-            "unique_name": uname,
-            "name_es": match["name_es"] if match else uname,
-            "name_en": match["name_en"] if match else uname,
-        }
+    if db_candidates:
+        for row in db_candidates:
+            uname = row["unique_name"]
+            item_map[uname] = {
+                "unique_name": uname,
+                "family_key": row["family_key"],
+                "tier": int(row["tier"]),
+                "enchant": int(row["enchant"]),
+                "name_es": row["name_es"],
+                "name_en": row["name_en"],
+                "category": row["category"],
+                "weight": max(0.2, float(row.get("weight") or 1.0)),
+            }
+    else:
+        for t in ARBITRAGE_UNIVERSE:
+            if tier_filter is not None and t["tier"] != tier_filter:
+                continue
+            variants = db.get_family_variants(t["family_key"])
+            match = next(
+                (v for v in variants if v["tier"] == t["tier"] and v["enchant"] == t["enchant"]),
+                None,
+            )
+            uname = match["unique_name"] if match else build_variant_id(t["family_key"], t["tier"], t["enchant"])
+            item_map[uname] = {
+                "unique_name": uname,
+                "family_key": t["family_key"],
+                "tier": t["tier"],
+                "enchant": t["enchant"],
+                "name_es": match["name_es"] if match else uname,
+                "name_en": match["name_en"] if match else uname,
+                "category": match["category"] if match else clients.infer_category(t["family_key"]),
+                "weight": max(0.2, float(t.get("weight") or 1.0)),
+            }
+
+    if not item_map:
+        return []
 
     raw_prices = await clients.fetch_aodp_prices(
         srv,
         list(item_map.keys()),
         locations=CITIES,
         qualities=[1, 2, 3],
+        ttl_seconds=120,
     )
 
     grouped: dict[str, list[dict[str, Any]]] = {k: [] for k in item_map}
@@ -388,74 +457,253 @@ async def scan_arbitrage(
         if iid in grouped:
             grouped[iid].append(row)
 
-    opportunities: list[dict[str, Any]] = []
+    buy_allowed = _ROYAL_SAFE_HUBS if strategy in {"bm_instant", "caerleon_sell", "royal_to_royal"} else set(CITIES)
+    if strategy == "bm_instant":
+        sell_allowed = {"Black Market"}
+    elif strategy == "caerleon_sell":
+        sell_allowed = {"Caerleon"}
+    elif strategy == "royal_to_royal":
+        sell_allowed = _ROYAL_SAFE_HUBS
+    else:
+        sell_allowed = set(CITIES)
+
+    raw_opportunities: list[dict[str, Any]] = []
     for uname, meta in item_map.items():
-        q_target = meta["quality"]
-        rows_q = [r for r in grouped.get(uname, []) if int(r.get("quality") or 1) == q_target]
-        if not rows_q:
-            rows_q = grouped.get(uname, [])
+        all_rows = grouped.get(uname, [])
+        if not all_rows:
+            continue
 
-        city_rows: list[dict[str, Any]] = []
-        for city in CITIES:
-            r = next((x for x in rows_q if x.get("city") == city), None)
-            if not r:
+        for q_val in (1, 2, 3):
+            # Regla estricta: jamás cruzar calidades entre compra y venta.
+            rows_q = [r for r in all_rows if int(r.get("quality") or 1) == q_val]
+            if not rows_q:
                 continue
-            sell_min = None if city == "Black Market" else _clean_price(r.get("sell_price_min"))
-            buy_max = _clean_price(r.get("buy_price_max"))
-            age = age_minutes(r.get("buy_price_max_date") if city == "Black Market" else r.get("sell_price_min_date"))
-            if sell_min is not None or buy_max is not None:
-                city_rows.append({"city": city, "sell_min": sell_min, "buy_max": buy_max, "age_min": age})
 
-        buy_opts = [c for c in city_rows if c["sell_min"] is not None]
-        sell_opts = [
-            {"city": c["city"], "price": c["buy_max"] if c["city"] == "Black Market" else c["sell_min"], "age_min": c["age_min"]}
-            for c in city_rows
-            if (c["buy_max"] if c["city"] == "Black Market" else c["sell_min"]) is not None
-        ]
-        if not buy_opts or not sell_opts:
+            city_rows: list[dict[str, Any]] = []
+            for city in CITIES:
+                r = next((x for x in rows_q if x.get("city") == city), None)
+                if not r:
+                    continue
+                sell_min = None if city == "Black Market" else _clean_price(r.get("sell_price_min"))
+                buy_max = _clean_price(r.get("buy_price_max"))
+                sell_age = None if city == "Black Market" else age_minutes(r.get("sell_price_min_date"))
+                buy_age = age_minutes(r.get("buy_price_max_date"))
+                best_age = buy_age if city == "Black Market" else sell_age
+                if sell_min is not None or buy_max is not None:
+                    city_rows.append(
+                        {
+                            "city": city,
+                            "sell_min": sell_min,
+                            "buy_max": buy_max,
+                            "sell_age": sell_age,
+                            "buy_age": buy_age,
+                            "age_min": best_age,
+                        }
+                    )
+
+            buy_candidates: list[dict[str, Any]] = []
+            for c in city_rows:
+                if c["city"] not in buy_allowed:
+                    continue
+                if buy_mode == "buy_order":
+                    if c["buy_max"] is None or c["buy_age"] is None or c["buy_age"] > max_age_minutes:
+                        continue
+                    raw_buy = c["buy_max"] + 1
+                    eff_buy = round(raw_buy * 1.025)  # +2.5% setup fee real al poner orden de compra
+                    b_age = c["buy_age"]
+                else:
+                    if c["sell_min"] is None or c["sell_age"] is None or c["sell_age"] > max_age_minutes:
+                        continue
+                    raw_buy = c["sell_min"]
+                    eff_buy = c["sell_min"]
+                    b_age = c["sell_age"]
+                buy_candidates.append(
+                    {
+                        "city": c["city"],
+                        "raw_buy": raw_buy,
+                        "eff_buy": eff_buy,
+                        "age_min": b_age,
+                        "alt_direct": c["sell_min"],
+                        "alt_order": round((c["buy_max"] + 1) * 1.025) if c["buy_max"] else None,
+                    }
+                )
+
+            sell_candidates: list[dict[str, Any]] = []
+            for c in city_rows:
+                if c["city"] not in sell_allowed:
+                    continue
+                if c["city"] == "Black Market":
+                    s_price = c["buy_max"]
+                    s_age = c["buy_age"]
+                    s_kind = "bm_instant"
+                else:
+                    s_price = c["sell_min"]
+                    s_age = c["sell_age"]
+                    s_kind = "sell_order"
+                if s_price is None or s_age is None or s_age > max_age_minutes:
+                    continue
+                tax = calculate_tax_rate(c["city"], premium)
+                net_sell_unit = round(s_price * (1.0 - tax))
+                sell_candidates.append(
+                    {
+                        "city": c["city"],
+                        "price": s_price,
+                        "net_sell": net_sell_unit,
+                        "tax": tax,
+                        "age_min": s_age,
+                        "kind": s_kind,
+                        "instant_buy_max": c["buy_max"],
+                    }
+                )
+
+            if not buy_candidates or not sell_candidates:
+                continue
+
+            best_buy = min(buy_candidates, key=lambda x: x["eff_buy"])
+            best_sell = max(sell_candidates, key=lambda x: x["net_sell"])
+            if best_buy["city"] == best_sell["city"]:
+                continue
+
+            net_profit = best_sell["net_sell"] - best_buy["eff_buy"]
+            if net_profit <= 0:
+                continue
+
+            roi_pct = round((net_profit / max(1, best_buy["eff_buy"])) * 100.0, 1)
+            worst_age = max(best_buy["age_min"], best_sell["age_min"])
+            bm_row = next((c for c in city_rows if c["city"] == "Black Market"), None)
+            cl_row = next((c for c in city_rows if c["city"] == "Caerleon"), None)
+
+            raw_opportunities.append(
+                {
+                    "unique_name": uname,
+                    "family_key": meta["family_key"],
+                    "tier": meta["tier"],
+                    "enchant": meta["enchant"],
+                    "quality": q_val,
+                    "quality_label": _QUALITY_NAMES.get(q_val, f"Q{q_val}"),
+                    "name_es": meta["name_es"],
+                    "name_en": meta["name_en"],
+                    "category": meta["category"],
+                    "icon_url": icon_url(uname, q_val),
+                    "weight": meta["weight"],
+                    "buy_city": best_buy["city"],
+                    "buy_price": best_buy["eff_buy"],
+                    "buy_raw_price": best_buy["raw_buy"],
+                    "buy_mode": buy_mode,
+                    "buy_age_min": best_buy["age_min"],
+                    "alt_buy_direct": best_buy["alt_direct"],
+                    "alt_buy_order": best_buy["alt_order"],
+                    "sell_city": best_sell["city"],
+                    "sell_price": best_sell["price"],
+                    "sell_kind": best_sell["kind"],
+                    "sell_age_min": best_sell["age_min"],
+                    "alt_sell_bm": bm_row["buy_max"] if bm_row else None,
+                    "alt_sell_caerleon": cl_row["sell_min"] if cl_row else None,
+                    "tax_pct": round(best_sell["tax"] * 100.0, 1),
+                    "net_profit": net_profit,
+                    "roi_pct": roi_pct,
+                    "silver_per_kg": round(net_profit / meta["weight"], 1),
+                    "age_min": worst_age,
+                    "cities": city_rows,
+                }
+            )
+
+    if not raw_opportunities:
+        return []
+
+    # Filtra lo que sí puedes pagar con tu capital y ordena por retorno estimado sobre ese capital
+    affordable_ops = [o for o in raw_opportunities if o["buy_price"] <= budget]
+    if not affordable_ops:
+        return []
+
+    affordable_ops.sort(
+        key=lambda o: min(max(1, budget // max(1, o["buy_price"])), 40) * o["net_profit"],
+        reverse=True,
+    )
+    top_slice = affordable_ops[:45]
+    top_ids = list(dict.fromkeys([o["unique_name"] for o in top_slice]))
+    dest_locs = list(dict.fromkeys([o["sell_city"] for o in top_slice]))
+
+    hist_stats: dict[tuple[str, int, str], dict[str, int | float]] = {}
+    try:
+        hist_blocks = await clients.fetch_aodp_history_batch(
+            srv,
+            top_ids,
+            locations=dest_locs,
+            qualities=[1, 2, 3],
+            time_scale=24,
+            ttl_seconds=3600,
+        )
+        hist_stats = _summarize_7d_history(hist_blocks)
+    except Exception:
+        hist_stats = {}
+
+    final_results: list[dict[str, Any]] = []
+    for o in top_slice:
+        h = hist_stats.get((o["unique_name"], o["quality"], o["sell_city"]))
+        hist_available = h is not None and int(h["vol_7d"]) > 0
+        daily_vol = float(h["daily_vol"]) if h else 0.0
+        hist_avg = int(h["hist_avg_price"]) if h else 0
+
+        warnings: list[str] = []
+        if not hist_available:
+            warnings.append("Sin ventas recientes (7d) registradas en AODP para este destino")
+        elif daily_vol < 3.0:
+            warnings.append(f"Pocas ventas ({daily_vol}/día en 7d): puede tardar en venderse")
+
+        is_anomaly = hist_avg > 0 and o["sell_price"] > hist_avg * 1.9
+        if is_anomaly:
+            warnings.append(f"Precio actual muy alto vs media de 7 días ({hist_avg:,} s)")
+        if o["age_min"] > 90:
+            warnings.append(f"Dato con {o['age_min']} min de antigüedad")
+
+        if (not hist_available) or daily_vol < 3.0 or is_anomaly or o["age_min"] > 120:
+            trust_level = "risk"
+            trust_label = "Precaución"
+        elif daily_vol < 15.0 or (hist_avg > 0 and o["sell_price"] > hist_avg * 1.45) or o["age_min"] > 45:
+            trust_level = "medium"
+            trust_label = "Media"
+        else:
+            trust_level = "high"
+            trust_label = "Confiable"
+
+        if min_daily_vol > 0 and daily_vol < min_daily_vol:
+            continue
+        if reliable_only and trust_level == "risk":
             continue
 
-        best_buy = min(buy_opts, key=lambda c: c["sell_min"])
-        best_sell = max(sell_opts, key=lambda c: c["price"])
-        if best_buy["city"] == best_sell["city"]:
-            continue
+        max_by_budget = math.floor(budget / o["buy_price"]) if o["buy_price"] > 0 else 0
+        max_by_liq = max(1, round(daily_vol * 0.25)) if daily_vol > 0 else 1
+        rec_qty = min(max_by_budget, max_by_liq)
+        demand_capped = max_by_budget > max_by_liq
 
-        ages = [a for a in (best_buy["age_min"], best_sell["age_min"]) if a is not None]
-        worst_age = max(ages) if ages else 999
-        if worst_age > max_age_minutes:
-            continue
+        trip_investment = rec_qty * o["buy_price"]
+        trip_profit = rec_qty * o["net_profit"]
 
-        tax = calculate_tax_rate(best_sell["city"], premium)
-        net_profit = round(best_sell["price"] * (1.0 - tax) - best_buy["sell_min"])
-        roi_pct = round((net_profit / best_buy["sell_min"]) * 100.0, 1)
-        silver_per_kg = round(net_profit / meta["weight"], 1)
-
-        opportunities.append(
+        final_results.append(
             {
-                "unique_name": uname,
-                "family_key": meta["family_key"],
-                "tier": meta["tier"],
-                "enchant": meta["enchant"],
-                "quality": q_target,
-                "name_es": meta["name_es"],
-                "name_en": meta["name_en"],
-                "icon_url": icon_url(uname, q_target),
-                "weight": meta["weight"],
-                "buy_city": best_buy["city"],
-                "buy_price": best_buy["sell_min"],
-                "sell_city": best_sell["city"],
-                "sell_price": best_sell["price"],
-                "tax_pct": round(tax * 100.0, 1),
-                "net_profit": net_profit,
-                "roi_pct": roi_pct,
-                "silver_per_kg": silver_per_kg,
-                "age_min": worst_age,
-                "cities": city_rows,
+                **o,
+                "daily_vol": daily_vol,
+                "hist_avg_price": hist_avg,
+                "hist_available": hist_available,
+                "trust_level": trust_level,
+                "trust_label": trust_label,
+                "warnings": warnings,
+                "affordable": True,
+                "max_by_budget": max_by_budget,
+                "max_by_liq": max_by_liq,
+                "demand_capped": demand_capped,
+                "recommended_qty": rec_qty,
+                "trip_investment": trip_investment,
+                "trip_profit": trip_profit,
             }
         )
 
-    opportunities.sort(key=lambda o: o["net_profit"], reverse=True)
-    return opportunities
+    trust_order = {"high": 0, "medium": 1, "risk": 2}
+    final_results.sort(
+        key=lambda r: (trust_order.get(r["trust_level"], 2), -r["trip_profit"], -r["net_profit"])
+    )
+    return final_results
 
 
 def _extract_best_price(rows: list[dict[str, Any]], item_id: str, preferred_city: str | None = None, mode: str = "buy") -> tuple[int | None, str]:

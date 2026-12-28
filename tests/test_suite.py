@@ -395,4 +395,87 @@ def test_dynamic_mount_search_and_calculation(isolated_db, monkeypatch: pytest.M
         assert mc.json()["summary"]["total_cost"] > 0
 
 
+def test_arbitrage_v2_reliability_and_math(isolated_db, monkeypatch: pytest.MonkeyPatch):
+    """Valida no-cruce de calidades, setup fee en buy_order, detección de anomalías 7d y lotes."""
+    import json
+    from datetime import datetime, timedelta, timezone
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    db.upsert_items_bulk([
+        ("T4_2H_BOW", "2H_BOW", 4, 0, "Arco del iniciado", "Adept's Bow", "Armas y Secundarias", "", ""),
+        ("T5_ARMOR_CLOTH_SET2", "ARMOR_CLOTH_SET2", 5, 0, "Túnica de clérigo del experto", "Expert's Cleric Robe", "Armaduras", "", ""),
+    ])
+    db.upsert_recipes_bulk([
+        ("T4_2H_BOW", "2H_BOW", 4, 0, 1, 1715, "bow", 6.8, 128, json.dumps([{"item_id": "T4_PLANKS", "qty": 32, "returnable": True}])),
+        ("T5_ARMOR_CLOTH_SET2", "ARMOR_CLOTH_SET2", 5, 0, 1, 900, "cloth", 4.5, 256, json.dumps([{"item_id": "T5_CLOTH", "qty": 16, "returnable": True}])),
+    ])
+
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    yest_iso = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    old_iso = (datetime.now(timezone.utc) - timedelta(days=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    async def fake_prices(_server, _ids, **_kwargs):
+        return [
+            # T4_2H_BOW Q1: válida y rentable (Lymhurst 10k -> BM 18k)
+            {"item_id": "T4_2H_BOW", "city": "Lymhurst", "quality": 1, "sell_price_min": 10000, "sell_price_min_date": now_iso, "buy_price_max": 8000, "buy_price_max_date": now_iso},
+            {"item_id": "T4_2H_BOW", "city": "Black Market", "quality": 1, "sell_price_min": 0, "buy_price_max": 18000, "buy_price_max_date": now_iso},
+            # T4_2H_BOW Q3: solo existe en BM Q3, NO en Lymhurst Q3 -> jamás debe emparejar Q1 con Q3!
+            {"item_id": "T4_2H_BOW", "city": "Black Market", "quality": 3, "sell_price_min": 0, "buy_price_max": 50000, "buy_price_max_date": now_iso},
+            # T5_ARMOR_CLOTH_SET2 Q1: trampa (BM 90k vs media 7d 20k = 4.5x -> Precaución)
+            {"item_id": "T5_ARMOR_CLOTH_SET2", "city": "Martlock", "quality": 1, "sell_price_min": 15000, "sell_price_min_date": now_iso, "buy_price_max": 12000, "buy_price_max_date": now_iso},
+            {"item_id": "T5_ARMOR_CLOTH_SET2", "city": "Black Market", "quality": 1, "sell_price_min": 0, "buy_price_max": 90000, "buy_price_max_date": now_iso},
+        ]
+
+    async def fake_hist(*_args, **_kwargs):
+        return [
+            {"item_id": "T4_2H_BOW", "quality": 1, "location": "Black Market", "data": [{"item_count": 280, "avg_price": 17500, "timestamp": yest_iso}, {"item_count": 999, "avg_price": 5000, "timestamp": old_iso}]},
+            {"item_id": "T5_ARMOR_CLOTH_SET2", "quality": 1, "location": "Black Market", "data": [{"item_count": 70, "avg_price": 20000, "timestamp": yest_iso}]},
+        ]
+
+    async def noop_catalog(force: bool = False):
+        return {"status": "cached", "count": db.count_catalog_items()}
+
+    monkeypatch.setattr(clients, "fetch_aodp_prices", fake_prices)
+    monkeypatch.setattr(clients, "fetch_aodp_history_batch", fake_hist)
+    monkeypatch.setattr(clients, "ensure_catalog_loaded", noop_catalog)
+
+    res = asyncio.run(services.scan_arbitrage(server="west", strategy="bm_instant", budget=500000))
+    # Solo deben existir Q1 (jamás Q3 sin contraparte Q3)
+    assert all(r["quality"] == 1 for r in res)
+    bow = next(r for r in res if r["unique_name"] == "T4_2H_BOW")
+    robe = next(r for r in res if r["unique_name"] == "T5_ARMOR_CLOTH_SET2")
+
+    # 280 ventas en últimos 7 días -> 40.0/día -> 25% = 10 uds; capital alcanza para 50 pero limita a 10 por demanda
+    assert bow["daily_vol"] == 40.0
+    assert bow["trust_level"] == "high"
+    assert bow["recommended_qty"] == 10
+    assert bow["demand_capped"] is True
+    assert bow["net_profit"] == round(18000 * 0.96) - 10000
+
+    # Trampa (90k vs media 20k) -> trust_level == "risk"
+    assert robe["trust_level"] == "risk"
+    assert any("media" in w.lower() for w in robe["warnings"])
+
+    # Con capital pequeño (12,000 s) oculta la túnica de 15,000 s y adapta lote a 1 arco
+    res_low = asyncio.run(services.scan_arbitrage(server="west", strategy="bm_instant", budget=12000))
+    assert [r["unique_name"] for r in res_low] == ["T4_2H_BOW"]
+    assert res_low[0]["recommended_qty"] == 1
+    assert res_low[0]["demand_capped"] is False
+
+    # Adaptación de Tiers según capital en get_arbitrage_candidates
+    assert all(c["tier"] in (4, 5) for c in db.get_arbitrage_candidates(budget=300_000))
+    assert db.get_arbitrage_candidates(budget=5_000_000) == []  # T4/T5 no aparecen en preset alto >=4M
+
+    # Con reliable_only=True la trampa desaparece y con buy_mode='buy_order' suma +2.5% setup fee
+    with TestClient(app) as client:
+        r_api = client.get("/api/arbitrage", params={"strategy": "bm_instant", "buy_mode": "buy_order", "reliable_only": True})
+        assert r_api.status_code == 200
+        items = r_api.json()["results"]
+        assert len(items) == 1
+        assert items[0]["unique_name"] == "T4_2H_BOW"
+        assert items[0]["buy_price"] == round(8001 * 1.025)
+
+
+
 

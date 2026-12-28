@@ -292,8 +292,8 @@ def get_item_by_unique_name(unique_name: str) -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
-def get_cached_json(table: str, cache_key: str, ttl_seconds: int) -> Any | None:
-    """Lee una entrada de caché si no ha expirado."""
+def get_cached_json(table: str, cache_key: str, ttl_seconds: int | None) -> Any | None:
+    """Lee una entrada de caché si no ha expirado (o cualquier edad si ttl_seconds es None)."""
     if table not in {"price_cache", "history_cache", "generic_cache"}:
         raise ValueError(f"Tabla de caché inválida: {table}")
     now = time.time()
@@ -304,7 +304,7 @@ def get_cached_json(table: str, cache_key: str, ttl_seconds: int) -> Any | None:
         ).fetchone()
     if not row:
         return None
-    if now - float(row["fetched_at"]) > ttl_seconds:
+    if ttl_seconds is not None and (now - float(row["fetched_at"])) > ttl_seconds:
         return None
     return json.loads(row["payload_json"])
 
@@ -605,4 +605,96 @@ def search_craftable_mounts(query: str, limit: int = 25) -> list[dict[str, Any]]
         }
         for r in rows
     ]
+
+
+_ARB_CAT_MAP: dict[str, tuple[str, ...]] = {
+    "weapons": ("Armas y Secundarias",),
+    "armor": ("Armaduras",),
+    "bags": ("Bolsas y Capas",),
+    "all": ("Armas y Secundarias", "Armaduras", "Bolsas y Capas"),
+}
+
+
+def _query_arb_tier_slice(cat_name: str, tier: int, ench_cond: str, limit: int) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT
+                r.output_id AS unique_name,
+                r.family_key,
+                r.tier,
+                r.enchant,
+                r.weight,
+                c.name_es,
+                c.name_en,
+                c.category
+            FROM crafting_recipes r
+            JOIN items_catalog c ON c.unique_name = r.output_id
+            WHERE c.category = ?
+              AND r.tier = ?
+              AND {ench_cond}
+              AND r.output_id NOT LIKE '%TOOL%'
+              AND r.output_id NOT LIKE '%CRYSTAL%'
+              AND r.output_id NOT LIKE '%INSIGHT%'
+              AND r.output_id NOT LIKE '%GATHERER%'
+            ORDER BY
+                CASE
+                    WHEN r.output_id LIKE '%_AVALON%'
+                      OR r.output_id LIKE '%_FEY%'
+                      OR r.output_id LIKE '%_ROYAL%'
+                      OR r.output_id LIKE '%_HELL%'
+                      OR r.output_id LIKE '%_MORGANA%'
+                      OR r.output_id LIKE '%_KEEPER%'
+                      OR r.output_id LIKE '%_UNDEAD%' THEN 1
+                    ELSE 0
+                END ASC,
+                r.enchant ASC,
+                r.output_id ASC
+            LIMIT ?
+            """,
+            (cat_name, tier, limit),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _query_arb_category(cat_name: str, tier: int | None, limit: int, budget: int = 2_000_000) -> list[dict[str, Any]]:
+    if tier is not None:
+        tiers = [tier]
+        ench_groups = [("r.enchant = 0", 0.5), ("r.enchant IN (1, 2)", 0.5)]
+    elif budget < 800_000:
+        tiers = [4, 5]
+        ench_groups = [("r.enchant = 0", 0.65), ("r.enchant = 1", 0.35)]
+    elif budget >= 4_000_000:
+        tiers = [6, 7, 8]
+        ench_groups = [("r.enchant = 0", 0.35), ("r.enchant IN (1, 2)", 0.65)]
+    else:
+        tiers = [4, 5, 6, 7]
+        ench_groups = [("r.enchant = 0", 0.5), ("r.enchant IN (1, 2)", 0.5)]
+
+    per_tier = max(4, limit // len(tiers))
+    merged: list[dict[str, Any]] = []
+    for t in tiers:
+        first_lim = max(2, int(round(per_tier * ench_groups[0][1])))
+        second_lim = max(2, per_tier - first_lim)
+        merged.extend(_query_arb_tier_slice(cat_name, t, ench_groups[0][0], first_lim))
+        merged.extend(_query_arb_tier_slice(cat_name, t, ench_groups[1][0], second_lim))
+    return merged[:limit]
+
+
+def get_arbitrage_candidates(
+    category: str = "all",
+    tier: int | None = None,
+    limit: int = 140,
+    budget: int = 2_000_000,
+) -> list[dict[str, Any]]:
+    """Devuelve candidatos de equipo desde SQLite adaptados al capital, categoría y Tier."""
+    cats = _ARB_CAT_MAP.get(category, _ARB_CAT_MAP["all"])
+    if len(cats) == 1:
+        return _query_arb_category(cats[0], tier, limit, budget=budget)
+    per_cat = max(12, limit // len(cats))
+    merged: list[dict[str, Any]] = []
+    for cat_name in cats:
+        merged.extend(_query_arb_category(cat_name, tier, per_cat, budget=budget))
+    return merged[:limit]
+
 

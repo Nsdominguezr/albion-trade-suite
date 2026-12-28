@@ -317,76 +317,159 @@
     </section>
 
     <!-- TAB 2: ARBITRAJE & MAPA -->
-    <section id="tab-arbitrage" class="hidden grid-cols-1 xl:grid-cols-12 gap-4 sm:gap-5">
-      <div class="xl:col-span-7 glass-panel rounded-2xl overflow-hidden flex flex-col">
-        <div class="px-4 sm:px-5 py-4 border-b border-white/10 space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 class="text-sm font-semibold">Escáner de Arbitraje en Vivo</h2>
-              <p class="text-xs text-muted">Ganancia neta post-impuestos y Silver/kg transportado.</p>
+    <section id="tab-arbitrage" class="hidden space-y-4 sm:space-y-5">
+      <!-- Barra Estratégica & Filtros Claros -->
+      <div class="glass-panel rounded-2xl p-4 space-y-3">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div>
+            <div class="neo-well p-1 rounded-xl flex flex-wrap items-center gap-1 text-xs">
+              <button type="button" data-arbstrat="bm_instant" class="arb-strat-btn px-3 py-1.5 rounded-lg font-semibold transition">Black Market (Venta ya)</button>
+              <button type="button" data-arbstrat="caerleon_sell" class="arb-strat-btn px-3 py-1.5 rounded-lg font-semibold transition">Hacia Caerleon</button>
+              <button type="button" data-arbstrat="royal_to_royal" class="arb-strat-btn px-3 py-1.5 rounded-lg font-semibold transition">Rutas Seguras (Sin Roja)</button>
             </div>
+            <p id="arbStratHint" class="text-[11px] text-muted mt-1.5 px-1">Compra barato en ciudad real y vende directo a las órdenes del Black Market (4% / 8% impuesto).</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <select id="arbCatFilter" class="neo-well rounded-xl px-2.5 py-1.5 text-xs">
+              <option value="all">Todo el equipo</option>
+              <option value="weapons">Solo Armas</option>
+              <option value="armor">Solo Armaduras</option>
+              <option value="bags">Bolsas y Capas</option>
+            </select>
             <select id="arbAgeFilter" class="neo-well rounded-xl px-2.5 py-1.5 text-xs">
-              <option value="180">Máx. 3 horas</option>
-              <option value="30">Máx. 30 min</option>
-              <option value="60">Máx. 1 hora</option>
-              <option value="1440">Máx. 24 horas</option>
+              <option value="180">Datos máx. 3h</option>
+              <option value="30">Datos máx. 30m</option>
+              <option value="60">Datos máx. 1h</option>
+              <option value="360">Datos máx. 6h</option>
+              <option value="1440">Datos máx. 24h</option>
+            </select>
+            <select id="arbMinVolFilter" class="neo-well rounded-xl px-2.5 py-1.5 text-xs">
+              <option value="0">Cualquier venta/día</option>
+              <option value="5" selected>Mín. 5 ventas/día</option>
+              <option value="15">Mín. 15 ventas/día</option>
+              <option value="30">Mín. 30 ventas/día</option>
             </select>
           </div>
-          <div class="flex flex-wrap items-center gap-1.5 text-[11px]" id="arbTierFilters">
-            <button type="button" data-arbtier="all" class="arb-tier-btn px-2.5 py-1 rounded-lg">Todos</button>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs items-center">
+          <div class="neo-well rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+            <div>
+              <div class="text-muted text-[11px]">Tu Capital (silver):</div>
+              <div class="text-[10px] text-muted">Cambia Tiers y lotes según tu plata</div>
+            </div>
+            <input id="arbBudget" type="number" min="50000" step="100000" value="2000000" class="w-28 bg-[#141a23] border border-[#263040] rounded-lg px-2 py-1 text-right font-mono tabular-nums" />
+          </div>
+          <div class="neo-well rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+            <div>
+              <div class="text-muted text-[11px]">Cómo compras:</div>
+              <div class="text-[10px] text-muted">Directo vs Orden (+2.5%)</div>
+            </div>
+            <button id="arbBuyModeBtn" type="button" class="neo-pill px-2.5 py-1 rounded-lg text-[11px] font-medium text-steel">Comprar ya</button>
+          </div>
+          <label class="neo-well rounded-xl px-3 py-2 flex items-center justify-between gap-2 cursor-pointer">
+            <div>
+              <div class="text-[11px]">Solo rutas confiables</div>
+              <div class="text-[10px] text-muted">Oculta trampas y datos viejos</div>
+            </div>
+            <input id="arbReliableOnly" type="checkbox" class="accent-[#c9a66b]" />
+          </label>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div class="flex flex-wrap items-center gap-1.5" id="arbTierFilters">
+            <span class="text-muted mr-1">Tier:</span>
+            <button type="button" data-arbtier="all" class="arb-tier-btn px-2.5 py-1 rounded-lg">Todos (según capital)</button>
             <button type="button" data-arbtier="4" class="arb-tier-btn px-2.5 py-1 rounded-lg">T4</button>
             <button type="button" data-arbtier="5" class="arb-tier-btn px-2.5 py-1 rounded-lg">T5</button>
             <button type="button" data-arbtier="6" class="arb-tier-btn px-2.5 py-1 rounded-lg">T6</button>
             <button type="button" data-arbtier="7" class="arb-tier-btn px-2.5 py-1 rounded-lg">T7</button>
+            <button type="button" data-arbtier="8" class="arb-tier-btn px-2.5 py-1 rounded-lg">T8</button>
           </div>
-        </div>
-        <div id="arbMobileList" class="md:hidden divide-y divide-white/10"></div>
-        <div class="hidden md:block overflow-x-auto">
-          <table class="w-full text-left text-xs">
-            <thead class="text-[11px] uppercase tracking-wider text-muted border-b border-white/10 bg-[#0f141c]/50">
-              <tr>
-                <th class="py-3 px-4 font-medium">Objeto</th>
-                <th class="py-3 px-3 font-medium">Ruta</th>
-                <th class="py-3 px-3 font-medium text-right">Neto / u</th>
-                <th class="py-3 px-3 font-medium text-right">Silver / kg</th>
-                <th class="py-3 px-4 font-medium text-right">Edad</th>
-              </tr>
-            </thead>
-            <tbody id="arbTableBody" class="divide-y divide-white/10"></tbody>
-          </table>
+          <span id="arbCountBadge" class="font-mono text-brass">Escaneando...</span>
         </div>
       </div>
 
-      <div class="xl:col-span-5 space-y-4">
-        <div class="glass-panel rounded-2xl p-4 sm:p-5 space-y-4">
-          <div class="flex items-center justify-between gap-2">
-            <div class="flex items-center gap-3 min-w-0">
-              <div id="arbSpotlightIcon" class="w-12 h-12 neo-well rounded-2xl p-1 flex items-center justify-center shrink-0"></div>
-              <div class="min-w-0">
-                <h3 id="arbDetailTitle" class="text-sm font-bold truncate">—</h3>
-                <p id="arbDetailMeta" class="text-[11px] font-mono text-muted truncate">—</p>
-              </div>
+      <!-- Split-View: Izquierda Tarjetas de Lotes / Derecha Cabina del Viaje -->
+      <div class="grid grid-cols-1 xl:grid-cols-12 gap-4 sm:gap-5">
+        <div class="xl:col-span-7 glass-panel rounded-2xl p-4 sm:p-5 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/10">
+            <div>
+              <h2 class="text-sm font-semibold">Oportunidades Verificadas con Ventas/Día</h2>
+              <p class="text-xs text-muted">Toca una ruta para ver si el precio es seguro, cuántas comprar y el mapa.</p>
             </div>
-            <div class="neo-well rounded-2xl px-3 py-2 flex items-center gap-2 shrink-0">
-              <svg class="w-9 h-9 -rotate-90" viewBox="0 0 36 36">
-                <circle cx="18" cy="18" r="14" fill="none" stroke="currentColor" stroke-opacity="0.14" stroke-width="3.2"/>
-                <circle id="roiArc" cx="18" cy="18" r="14" fill="none" stroke="#c9a66b" stroke-width="3.2" stroke-linecap="round" stroke-dasharray="88" stroke-dashoffset="44"/>
-              </svg>
-              <div>
-                <div class="text-[10px] text-muted uppercase">ROI</div>
-                <div id="roiGaugeText" class="text-xs font-bold tabular-nums text-brass">+0%</div>
-              </div>
-            </div>
+            <span class="text-[10px] text-muted font-mono">Calidad exacta · Sin cruces Q1/Q3</span>
           </div>
+          <div id="arbCardsList" class="space-y-2.5 max-h-[680px] overflow-y-auto pr-1"></div>
+        </div>
 
-          <div class="neo-well rounded-2xl p-3">
-            <div class="flex items-center justify-between text-[11px] mb-1 px-1">
-              <span class="text-muted">Mapa Táctico del Continente Real</span>
-              <span id="routeSummaryBadge" class="font-semibold text-brass">—</span>
+        <div class="xl:col-span-5 space-y-4">
+          <div class="glass-panel rounded-2xl p-4 sm:p-5 space-y-4">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-3 min-w-0">
+                <div id="arbSpotlightIcon" class="w-12 h-12 neo-well rounded-2xl p-1 flex items-center justify-center shrink-0"></div>
+                <div class="min-w-0">
+                  <h3 id="arbDetailTitle" class="text-sm font-bold truncate">—</h3>
+                  <p id="arbDetailMeta" class="text-[11px] font-mono text-muted truncate">—</p>
+                </div>
+              </div>
+              <div class="neo-well rounded-2xl px-3 py-2 flex items-center gap-2 shrink-0">
+                <svg class="w-9 h-9 -rotate-90" viewBox="0 0 36 36">
+                  <circle cx="18" cy="18" r="14" fill="none" stroke="currentColor" stroke-opacity="0.14" stroke-width="3.2"/>
+                  <circle id="roiArc" cx="18" cy="18" r="14" fill="none" stroke="#c9a66b" stroke-width="3.2" stroke-linecap="round" stroke-dasharray="88" stroke-dashoffset="44"/>
+                </svg>
+                <div>
+                  <div class="text-[10px] text-muted uppercase">ROI</div>
+                  <div id="roiGaugeText" class="text-xs font-bold tabular-nums text-brass">+0%</div>
+                </div>
+              </div>
             </div>
-            <svg id="royalMap" viewBox="0 0 420 250" class="w-full h-48 sm:h-52 select-none"></svg>
+
+            <div id="arbWarningsBox" class="hidden rounded-xl p-3 text-xs border space-y-1"></div>
+
+            <!-- Plan de Compra y Venta -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+              <div class="neo-well rounded-xl p-3 space-y-1.5">
+                <div class="text-[10px] uppercase tracking-wider text-muted">Cómo Comprar (<span id="arbPlanBuyCity">—</span>)</div>
+                <div class="flex justify-between gap-2"><span class="text-muted">Comprar ya:</span><span id="arbBuyDirectVal" class="font-mono font-semibold text-steel">—</span></div>
+                <div class="flex justify-between gap-2"><span class="text-muted">Orden (+2.5%):</span><span id="arbBuyOrderVal" class="font-mono">—</span></div>
+              </div>
+              <div class="neo-well rounded-xl p-3 space-y-1.5">
+                <div class="text-[10px] uppercase tracking-wider text-muted">Cómo Vender (<span id="arbPlanSellCity">—</span>)</div>
+                <div class="flex justify-between gap-2"><span id="arbSellTargetLbl" class="text-muted">Venta destino:</span><span id="arbSellTargetVal" class="font-mono font-semibold text-brass">—</span></div>
+                <div class="flex justify-between gap-2"><span class="text-muted">Media 7 días:</span><span id="arbHistAvgVal" class="font-mono">—</span></div>
+              </div>
+            </div>
+
+            <!-- Lote Seguro por Demanda y Capital -->
+            <div class="neo-well rounded-xl p-3.5 space-y-2 text-xs">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-muted">Lote seguro (≤25% ventas/día):</span>
+                <span id="arbBatchSummary" class="font-mono font-bold text-sage">—</span>
+              </div>
+              <div class="w-full h-2 rounded-full bg-[#090d12] overflow-hidden border border-white/5">
+                <div id="arbCapitalBar" class="h-full rounded-full transition-all" style="width:0%;background:linear-gradient(90deg,#7fa1bd,#52b788);"></div>
+              </div>
+              <div class="flex justify-between text-[11px] font-mono text-muted">
+                <span id="arbInvestLabel">Inversión: 0 s</span>
+                <span id="arbCapReason">—</span>
+              </div>
+              <p id="arbSaturationHint" class="hidden text-[11px] text-brass leading-snug pt-0.5"></p>
+            </div>
+
+            <div class="neo-well rounded-2xl p-3">
+              <div class="flex items-center justify-between text-[11px] mb-1 px-1">
+                <span class="text-muted">Mapa Táctico del Continente Real</span>
+                <span id="routeSummaryBadge" class="font-semibold text-brass">—</span>
+              </div>
+              <svg id="royalMap" viewBox="0 0 420 250" class="w-full h-44 sm:h-48 select-none"></svg>
+              <div id="arbRedZoneHint" class="hidden mt-1.5 px-2.5 py-1.5 rounded-lg bg-terracotta-soft border text-[11px] text-terracotta">
+                Esta ruta entra por Zona Roja hacia Caerleon. Considera el riesgo de gankeo.
+              </div>
+            </div>
+
+            <div id="citySpreadBars" class="space-y-2"></div>
           </div>
-          <div id="citySpreadBars" class="space-y-2"></div>
         </div>
       </div>
     </section>
@@ -616,6 +699,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=4"></script>
+  <script src="/static/app.js?v=6"></script>
 </body>
 </html>

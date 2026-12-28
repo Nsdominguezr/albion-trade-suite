@@ -25,8 +25,10 @@ const state = {
   quality: 2,
   currentItemView: null,
   arbTier: "all",
+  arbStrategy: "bm_instant",
+  arbBuyMode: "direct",
   arbResults: [],
-  arbSelectedId: null,
+  arbSelectedKey: null,
   craftMode: "gear",
   recipeKey: "bag_t4",
   craftOutputId: null,
@@ -158,7 +160,7 @@ function updateTopControls() {
   ["inspector", "arbitrage", "crafting", "gold", "builds"].forEach((t) => {
     const el = document.getElementById(`tab-${t}`);
     el.classList.toggle("hidden", state.tab !== t);
-    if (t !== "crafting" && t !== "builds") {
+    if (t !== "crafting" && t !== "builds" && t !== "arbitrage") {
       el.classList.toggle("grid", state.tab === t);
     }
   });
@@ -317,75 +319,170 @@ async function loadInspector() {
   }
 }
 
+const ARB_STRAT_HINTS = {
+  bm_instant: "Compra barato en ciudad real y vende directo a las órdenes del Black Market (4% / 8% impuesto, sin esperar).",
+  caerleon_sell: "Compra en ciudad real y publica orden de venta en el mercado de Caerleon (6.5% / 10.5% impuesto).",
+  royal_to_royal: "Compra y vende solo entre ciudades reales seguras (0% riesgo de Zona Roja).",
+};
+
 async function loadArbitrage() {
   document.querySelectorAll(".arb-tier-btn").forEach((b) => {
     const active = b.dataset.arbtier === state.arbTier;
     b.className = `arb-tier-btn px-2.5 py-1 rounded-lg font-mono transition ${active ? "neo-pill text-brass font-bold" : "text-muted"}`;
   });
+  document.querySelectorAll(".arb-strat-btn").forEach((b) => {
+    const active = b.dataset.arbstrat === state.arbStrategy;
+    b.className = `arb-strat-btn px-3 py-1.5 rounded-lg font-semibold transition ${active ? "neo-pill text-brass" : "text-muted"}`;
+  });
+  const hint = document.getElementById("arbStratHint");
+  if (hint) hint.textContent = ARB_STRAT_HINTS[state.arbStrategy] || "";
+
+  const buyBtn = document.getElementById("arbBuyModeBtn");
+  if (buyBtn) {
+    buyBtn.textContent = state.arbBuyMode === "buy_order" ? "Orden compra (+2.5%)" : "Comprar ya";
+    buyBtn.className = `neo-pill px-2.5 py-1 rounded-lg text-[11px] font-medium ${state.arbBuyMode === "buy_order" ? "text-brass" : "text-steel"}`;
+  }
+
   const maxAge = document.getElementById("arbAgeFilter").value;
-  const params = new URLSearchParams({ server: state.server, premium: state.premium, max_age: maxAge });
+  const category = document.getElementById("arbCatFilter").value;
+  const minVol = document.getElementById("arbMinVolFilter").value;
+  const budget = Math.max(50000, Number(document.getElementById("arbBudget").value) || 2000000);
+  const reliableOnly = document.getElementById("arbReliableOnly").checked;
+
+  const params = new URLSearchParams({
+    server: state.server,
+    premium: state.premium,
+    max_age: maxAge,
+    strategy: state.arbStrategy,
+    category,
+    buy_mode: state.arbBuyMode,
+    budget,
+    min_vol: minVol,
+    reliable_only: reliableOnly,
+  });
   if (state.arbTier !== "all") params.set("tier", state.arbTier);
 
+  document.getElementById("arbCountBadge").textContent = "Escaneando AODP...";
   try {
     const data = await apiGet(`/api/arbitrage?${params}`);
     state.arbResults = data.results || [];
-    if (!state.arbResults.some((r) => r.unique_name === state.arbSelectedId)) {
-      state.arbSelectedId = state.arbResults[0] ? state.arbResults[0].unique_name : null;
+    if (!state.arbResults.some((r) => `${r.unique_name}:${r.quality}` === state.arbSelectedKey)) {
+      state.arbSelectedKey = state.arbResults[0] ? `${state.arbResults[0].unique_name}:${state.arbResults[0].quality}` : null;
     }
     hideNotice();
     renderArbitrageView();
   } catch (err) {
     const msg = `No se pudo consultar el escáner de arbitraje en AODP: ${err.message}`;
-    document.getElementById("arbTableBody").innerHTML = `<tr><td colspan="5" class="p-6 text-center text-terracotta">${msg}</td></tr>`;
-    document.getElementById("arbMobileList").innerHTML = `<div class="p-6 text-center text-xs text-terracotta">${msg}</div>`;
+    document.getElementById("arbCountBadge").textContent = "Error AODP";
+    document.getElementById("arbCardsList").innerHTML = `<div class="neo-well rounded-xl p-6 text-center text-xs text-terracotta">${msg}</div>`;
     showNotice(msg, "error");
   }
 }
 
 function renderArbitrageView() {
   const ops = state.arbResults;
-  document.getElementById("arbTableBody").innerHTML = ops.map((op) => {
-    const sel = op.unique_name === state.arbSelectedId;
-    return `
-      <tr data-arb="${op.unique_name}" class="cursor-pointer hover:bg-white/5 transition ${sel ? "bg-white/10" : ""}">
-        <td class="py-3 px-4"><div class="flex items-center gap-2.5"><div class="w-9 h-9 neo-well rounded-xl p-1 shrink-0">${imgTag(op.icon_url, op.name_es)}</div><div><div class="font-semibold">${op.name_es}</div><div class="text-[10px] font-mono text-muted">${op.unique_name} · ${op.weight}kg</div></div></div></td>
-        <td class="py-3 px-3"><div><span class="text-steel">${CITY_COORDS[op.buy_city]?.short || op.buy_city}</span> → <span class="text-brass">${CITY_COORDS[op.sell_city]?.short || op.sell_city}</span></div><div class="text-[10px] font-mono text-muted">${fmt(op.buy_price)} → ${fmt(op.sell_price)}</div></td>
-        <td class="py-3 px-3 text-right font-mono tabular-nums font-bold ${op.net_profit >= 0 ? "text-sage" : "text-terracotta"}">${op.net_profit >= 0 ? "+" : ""}${fmt(op.net_profit)}<div class="text-[10px] font-normal text-muted">${op.roi_pct}%</div></td>
-        <td class="py-3 px-3 text-right font-mono tabular-nums text-brass">${fmt(op.silver_per_kg)}/kg</td>
-        <td class="py-3 px-4 text-right">${agePill(op.age_min)}</td>
-      </tr>
-    `;
-  }).join("") || `<tr><td colspan="5" class="p-8 text-center text-muted">Sin rutas recientes dentro de la edad seleccionada. Prueba ampliar el filtro.</td></tr>`;
+  const budget = Math.max(50000, Number(document.getElementById("arbBudget").value) || 2000000);
+  document.getElementById("arbCountBadge").textContent = `${ops.length} rutas verificadas`;
 
-  document.getElementById("arbMobileList").innerHTML = ops.map((op) => `
-    <div data-arb="${op.unique_name}" class="p-3.5 flex items-center justify-between gap-2 cursor-pointer ${op.unique_name === state.arbSelectedId ? "bg-white/10" : ""}">
-      <div class="flex items-center gap-2.5 min-w-0"><div class="w-8 h-8 neo-well rounded-lg p-0.5 shrink-0">${imgTag(op.icon_url, op.name_es)}</div><div class="min-w-0"><div class="text-xs font-semibold truncate">${op.name_es}</div><div class="text-[11px] text-muted">${op.buy_city} → ${op.sell_city}</div></div></div>
-      <div class="text-right shrink-0"><div class="text-xs font-bold font-mono text-sage">${op.net_profit >= 0 ? "+" : ""}${fmt(op.net_profit)} s</div><div class="text-[10px] text-brass font-mono">${op.roi_pct}% ROI</div></div>
-    </div>
-  `).join("");
+  document.getElementById("arbCardsList").innerHTML = ops.length ? ops.map((op) => {
+    const key = `${op.unique_name}:${op.quality}`;
+    const sel = key === state.arbSelectedKey;
+    const trustCls = op.trust_level === "high"
+      ? "bg-sage-soft text-sage"
+      : op.trust_level === "medium"
+        ? "bg-brass-soft text-brass"
+        : "bg-terracotta-soft text-terracotta";
+    const batchLine = `Compra ${op.recommended_qty}× · +${op.roi_pct}%`;
+    const profitMain = `+${fmt(op.trip_profit)} s`;
+
+    return `
+      <button type="button" data-arb="${key}" class="w-full text-left rounded-2xl p-3.5 transition ${sel ? "neo-pill border-[#c9a66b]/55" : "glass-subtle hover:border-white/15"}">
+        <div class="flex items-start justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-11 h-11 neo-well rounded-xl p-1 shrink-0">${imgTag(op.icon_url, op.name_es)}</div>
+            <div class="min-w-0">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="text-xs sm:text-sm font-bold truncate">${op.name_es}</span>
+                <span class="px-1.5 py-0.5 rounded border text-[9px] font-mono text-muted border-white/10">Q${op.quality}</span>
+                <span class="px-2 py-0.5 rounded-full border text-[10px] font-mono ${trustCls}">${op.trust_label} · ${op.daily_vol}/día</span>
+              </div>
+              <div class="text-[11px] text-muted mt-0.5 flex flex-wrap items-center gap-1.5">
+                <span><strong class="text-steel font-medium">${op.buy_city}</strong> (${fmt(op.buy_price)} s, ${op.buy_age_min}m)</span>
+                <span>→</span>
+                <span><strong class="text-brass font-medium">${op.sell_city}</strong> (${fmt(op.sell_price)} s, ${op.sell_age_min}m)</span>
+              </div>
+            </div>
+          </div>
+          <div class="text-right shrink-0">
+            <div class="text-xs sm:text-sm font-bold font-mono text-sage">${profitMain}</div>
+            <div class="text-[10px] font-mono text-muted">${batchLine}</div>
+          </div>
+        </div>
+      </button>
+    `;
+  }).join("") : `<div class="neo-well rounded-xl p-6 text-center text-xs text-muted">No hay rutas con tu capital y filtros actuales. Prueba ampliar el capital, las horas o bajar las ventas mínimas/día.</div>`;
 
   document.querySelectorAll("[data-arb]").forEach((el) => el.addEventListener("click", () => {
-    state.arbSelectedId = el.dataset.arb;
+    state.arbSelectedKey = el.dataset.arb;
     renderArbitrageView();
   }));
 
-  const active = ops.find((o) => o.unique_name === state.arbSelectedId) || ops[0];
-  if (active) {
-    document.getElementById("arbSpotlightIcon").innerHTML = imgTag(active.icon_url, active.name_es);
-    document.getElementById("arbDetailTitle").textContent = active.name_es;
-    document.getElementById("arbDetailMeta").textContent = `${fmt(active.silver_per_kg)} s/kg · Impuesto ${active.tax_pct}%`;
-    document.getElementById("roiArc").setAttribute("stroke-dashoffset", (88 - (88 * Math.min(60, Math.max(0, active.roi_pct))) / 60).toFixed(1));
-    document.getElementById("roiGaugeText").textContent = `${active.roi_pct}%`;
-    renderRoyalMap(active);
-
-    const maxP = Math.max(...active.cities.map((c) => c.sell_min || c.buy_max || 0), 1);
-    document.getElementById("citySpreadBars").innerHTML = active.cities.map((c) => {
-      const val = c.city === "Black Market" ? c.buy_max : c.sell_min;
-      const pct = Math.round(((val || 0) / maxP) * 100);
-      const color = c.city === active.buy_city ? "#6b8ba4" : c.city === active.sell_city ? "#c9a66b" : "#64748b";
-      return `<div class="text-[11px] flex items-center gap-2.5"><span class="w-24 truncate font-medium">${c.city}</span><div class="flex-1 h-2 neo-well rounded-full overflow-hidden"><div class="h-full rounded-full" style="width:${pct}%;background:${color}"></div></div><span class="w-16 text-right font-mono tabular-nums">${fmt(val)}</span>${agePill(c.age_min)}</div>`;
-    }).join("");
+  const active = ops.find((o) => `${o.unique_name}:${o.quality}` === state.arbSelectedKey) || ops[0];
+  if (!active) {
+    document.getElementById("arbWarningsBox").classList.add("hidden");
+    return;
   }
+
+  document.getElementById("arbSpotlightIcon").innerHTML = imgTag(active.icon_url, active.name_es);
+  document.getElementById("arbDetailTitle").textContent = `${active.name_es} (${active.quality_label})`;
+  document.getElementById("arbDetailMeta").textContent = `${active.unique_name} · +${fmt(active.net_profit)} s/u · Imp. ${active.tax_pct}%`;
+  document.getElementById("roiArc").setAttribute("stroke-dashoffset", (88 - (88 * Math.min(60, Math.max(0, active.roi_pct))) / 60).toFixed(1));
+  document.getElementById("roiGaugeText").textContent = `${active.roi_pct}%`;
+
+  const warnBox = document.getElementById("arbWarningsBox");
+  if (active.warnings && active.warnings.length) {
+    warnBox.className = `rounded-xl p-3 text-xs border space-y-1 ${active.trust_level === "risk" ? "bg-terracotta-soft text-terracotta" : "bg-brass-soft text-brass"}`;
+    warnBox.innerHTML = active.warnings.map((w) => `<div>• ${w}</div>`).join("");
+    warnBox.classList.remove("hidden");
+  } else {
+    warnBox.classList.add("hidden");
+  }
+
+  document.getElementById("arbPlanBuyCity").textContent = active.buy_city;
+  document.getElementById("arbBuyDirectVal").textContent = active.alt_buy_direct ? `${fmt(active.alt_buy_direct)} s` : "—";
+  document.getElementById("arbBuyOrderVal").textContent = active.alt_buy_order ? `${fmt(active.alt_buy_order)} s` : "Sin orden";
+
+  document.getElementById("arbPlanSellCity").textContent = active.sell_city;
+  document.getElementById("arbSellTargetLbl").textContent = active.sell_city === "Black Market" ? "BM Compra Ya:" : "Sell Order:";
+  document.getElementById("arbSellTargetVal").textContent = `${fmt(active.sell_price)} s`;
+  document.getElementById("arbHistAvgVal").textContent = active.hist_avg_price > 0 ? `${fmt(active.hist_avg_price)} s` : "Sin datos 7d";
+
+  document.getElementById("arbBatchSummary").textContent = `${active.recommended_qty} uds → +${fmt(active.trip_profit)} s`;
+  const capPct = Math.min(100, Math.round((active.trip_investment / Math.max(1, budget)) * 100));
+  document.getElementById("arbCapitalBar").style.width = `${capPct}%`;
+  document.getElementById("arbInvestLabel").textContent = `Inv: ${fmt(active.trip_investment)} / ${fmt(budget)} s (${capPct}%)`;
+  document.getElementById("arbCapReason").textContent = active.demand_capped ? "Tope: demanda diaria" : "Tope: tu capital";
+
+  const satHint = document.getElementById("arbSaturationHint");
+  if (active.demand_capped) {
+    satHint.textContent = `Tu capital alcanza para ${active.max_by_budget} uds, pero se sugiere máximo ${active.recommended_qty} (25% de las ventas diarias) para no tumbar el precio en ${active.sell_city}.`;
+    satHint.classList.remove("hidden");
+  } else {
+    satHint.classList.add("hidden");
+  }
+
+  const redHint = document.getElementById("arbRedZoneHint");
+  if (redHint) redHint.classList.toggle("hidden", active.sell_city !== "Black Market" && active.sell_city !== "Caerleon");
+
+  renderRoyalMap(active);
+
+  const maxP = Math.max(...active.cities.map((c) => c.sell_min || c.buy_max || 0), 1);
+  document.getElementById("citySpreadBars").innerHTML = active.cities.map((c) => {
+    const val = c.city === "Black Market" ? c.buy_max : c.sell_min;
+    const pct = Math.round(((val || 0) / maxP) * 100);
+    const color = c.city === active.buy_city ? "#6b8ba4" : c.city === active.sell_city ? "#c9a66b" : "#64748b";
+    return `<div class="text-[11px] flex items-center gap-2.5"><span class="w-24 truncate font-medium">${c.city}</span><div class="flex-1 h-2 neo-well rounded-full overflow-hidden"><div class="h-full rounded-full" style="width:${pct}%;background:${color}"></div></div><span class="w-16 text-right font-mono tabular-nums">${fmt(val)}</span>${agePill(c.age_min)}</div>`;
+  }).join("");
 }
 
 function renderRoyalMap(op) {
@@ -1094,7 +1191,19 @@ document.getElementById("addWatchBtn").addEventListener("click", async () => {
 });
 
 document.querySelectorAll(".arb-tier-btn").forEach((b) => b.addEventListener("click", () => { state.arbTier = b.dataset.arbtier; loadArbitrage(); }));
-document.getElementById("arbAgeFilter").addEventListener("change", loadArbitrage);
+document.querySelectorAll(".arb-strat-btn").forEach((b) => b.addEventListener("click", () => { state.arbStrategy = b.dataset.arbstrat; loadArbitrage(); }));
+document.getElementById("arbBuyModeBtn").addEventListener("click", () => {
+  state.arbBuyMode = state.arbBuyMode === "direct" ? "buy_order" : "direct";
+  loadArbitrage();
+});
+["arbCatFilter", "arbAgeFilter", "arbMinVolFilter", "arbReliableOnly"].forEach((id) => {
+  document.getElementById(id).addEventListener("change", loadArbitrage);
+});
+let arbBudgetTimer = null;
+document.getElementById("arbBudget").addEventListener("input", () => {
+  clearTimeout(arbBudgetTimer);
+  arbBudgetTimer = setTimeout(loadArbitrage, 250);
+});
 document.querySelectorAll(".craft-mode-btn").forEach((b) => b.addEventListener("click", () => { state.craftMode = b.dataset.craftmode; loadCraftingAndMounts(); }));
 document.querySelectorAll(".mount-flow-btn").forEach((b) => b.addEventListener("click", () => { state.mountFlow = b.dataset.mflow; loadCraftingAndMounts(); }));
 ["craftRrr", "journalToggle", "mountFocusToggle"].forEach((id) => {
