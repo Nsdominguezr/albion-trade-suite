@@ -466,7 +466,7 @@ def test_arbitrage_v2_reliability_and_math(isolated_db, monkeypatch: pytest.Monk
     # Adaptación de Tiers según capital en get_arbitrage_candidates
     assert all(c["tier"] in (4, 5) for c in db.get_arbitrage_candidates(budget=300_000))
     high_cands = db.get_arbitrage_candidates(budget=5_000_000)
-    assert all(c["tier"] in (5, 6, 7) for c in high_cands) and not any(c["tier"] == 4 for c in high_cands)
+    assert all(c["tier"] in (5, 6, 7, 8) for c in high_cands) and not any(c["tier"] == 4 for c in high_cands)
 
     # Con reliable_only=True la trampa desaparece y con buy_mode='buy_order' suma +2.5% setup fee
     with TestClient(app) as client:
@@ -476,6 +476,71 @@ def test_arbitrage_v2_reliability_and_math(isolated_db, monkeypatch: pytest.Monk
         assert len(items) == 1
         assert items[0]["unique_name"] == "T4_2H_BOW"
         assert items[0]["buy_price"] == round(8001 * 1.025)
+
+
+def test_bm_order_t8_q4_and_cushion(isolated_db, monkeypatch: pytest.MonkeyPatch):
+    """Valida modo Publicar en BM (bm_order), Tier 8, Calidad 4 Excelente, Aguanta % y deep_scan."""
+    import json
+    from datetime import datetime, timedelta, timezone
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    db.upsert_items_bulk([
+        ("T8_ARMOR_CLOTH_SET1@1", "ARMOR_CLOTH_SET1", 8, 1, "Túnica de mago del anciano", "Elder's Scholar Robe", "Armaduras", "", ""),
+    ])
+    db.upsert_recipes_bulk([
+        ("T8_ARMOR_CLOTH_SET1@1", "ARMOR_CLOTH_SET1", 8, 1, 1, 1200, "cloth", 5.0, 512, json.dumps([{"item_id": "T8_CLOTH_LEVEL1@1", "qty": 16, "returnable": True}])),
+    ])
+
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    bm_2h_iso = (datetime.now(timezone.utc) - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    async def fake_prices(_server, _ids, **_kwargs):
+        return [
+            # Q4 Excelente: Thetford 599,994 -> BM sell_min 1,200,001 (publicar a 1,200,000)
+            {"item_id": "T8_ARMOR_CLOTH_SET1@1", "city": "Thetford", "quality": 4, "sell_price_min": 599994, "sell_price_min_date": now_iso, "buy_price_max": 0, "buy_price_max_date": now_iso},
+            {"item_id": "T8_ARMOR_CLOTH_SET1@1", "city": "Black Market", "quality": 4, "sell_price_min": 1200001, "sell_price_min_date": bm_2h_iso, "buy_price_max": 0, "buy_price_max_date": bm_2h_iso},
+        ]
+
+    async def fake_hist(*_args, **_kwargs):
+        return [
+            {"item_id": "T8_ARMOR_CLOTH_SET1@1", "quality": 4, "location": "Black Market", "data": [{"item_count": 14, "avg_price": 1150000, "timestamp": now_iso}]},
+        ]
+
+    async def noop_catalog(force: bool = False):
+        return {"status": "cached", "count": db.count_catalog_items()}
+
+    monkeypatch.setattr(clients, "fetch_aodp_prices", fake_prices)
+    monkeypatch.setattr(clients, "fetch_aodp_history_batch", fake_hist)
+    monkeypatch.setattr(clients, "ensure_catalog_loaded", noop_catalog)
+
+    res = asyncio.run(
+        services.scan_arbitrage(
+            server="west",
+            strategy="bm_order",
+            max_age_minutes=720,
+            budget=2_000_000,
+            deep_scan=True,
+        )
+    )
+    assert len(res) == 1
+    item = res[0]
+    assert item["unique_name"] == "T8_ARMOR_CLOTH_SET1@1"
+    assert item["quality"] == 4
+    assert item["quality_label"] == "Excelente"
+    assert item["sell_kind"] == "bm_order"
+    assert item["sell_price"] == 1_200_000
+    assert item["net_profit"] == round(1_200_000 * 0.96) - 599_994
+    assert item["cushion_pct"] == pytest.approx(47.9, abs=0.2)
+    assert item["freshness_label"] == "Probable"
+
+    with TestClient(app) as client:
+        r_api = client.get("/api/arbitrage", params={"strategy": "bm_order", "max_age": 720, "deep_scan": True})
+        assert r_api.status_code == 200
+        payload = r_api.json()
+        assert payload["deep_scan"] is True
+        assert payload["results"][0]["sell_kind"] == "bm_order"
+
 
 
 

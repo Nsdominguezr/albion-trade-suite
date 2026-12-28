@@ -392,6 +392,79 @@ def _chunk_item_ids(item_ids: list[str], max_chars: int = 1800) -> list[list[str
     return batches
 
 
+async def _fetch_aodp_batched(
+    server: str,
+    item_ids: list[str],
+    cache_table: str,
+    cache_key_fn: Any,
+    ttl_seconds: int,
+    endpoint_kind: str,
+    params: dict[str, Any],
+    max_chars: int,
+    timeout: float,
+    raise_if_all_fail: bool,
+) -> list[dict[str, Any]]:
+    """Consulta lotes de AODP en paralelo acotado (máx 4) con caché SQLite y respaldo stale."""
+    unique_ids = list(dict.fromkeys([i.strip() for i in item_ids if i.strip()]))
+    if not unique_ids:
+        return []
+
+    results: list[dict[str, Any]] = []
+    missing_ids: list[str] = []
+    for item_id in unique_ids:
+        cached = db.get_cached_json(cache_table, cache_key_fn(item_id), ttl_seconds)
+        if cached is not None:
+            results.extend(cached)
+        else:
+            missing_ids.append(item_id)
+
+    if not missing_ids:
+        return results
+
+    base = AODP_SERVERS[server]
+    batches = _chunk_item_ids(missing_ids, max_chars=max_chars)
+    sem = asyncio.Semaphore(4)
+
+    async def _run_batch(batch: list[str]) -> tuple[list[dict[str, Any]], Exception | None, bool]:
+        encoded_items = ",".join(quote(x, safe="@") for x in batch)
+        url = f"{base}/api/v2/stats/{endpoint_kind}/{encoded_items}.json"
+        try:
+            async with sem:
+                payload = await _get_json_with_retry(url, params=params, timeout=timeout)
+        except Exception as exc:
+            stale_rows: list[dict[str, Any]] = []
+            used_stale = False
+            for iid in batch:
+                stale = db.get_cached_json(cache_table, cache_key_fn(iid), None)
+                if stale is not None:
+                    stale_rows.extend(stale)
+                    used_stale = True
+            return stale_rows, exc, used_stale
+
+        grouped: dict[str, list[dict[str, Any]]] = {x: [] for x in batch}
+        for row in payload:
+            iid = row.get("item_id")
+            if iid in grouped:
+                grouped[iid].append(row)
+        for iid, rows in grouped.items():
+            db.set_cached_json(cache_table, cache_key_fn(iid), rows, server=server)
+        return payload, None, False
+
+    batch_outputs = await asyncio.gather(*(_run_batch(b) for b in batches))
+    first_exc: Exception | None = None
+    any_stale = False
+    for rows, exc, used_stale in batch_outputs:
+        results.extend(rows)
+        if exc is not None and first_exc is None:
+            first_exc = exc
+        if used_stale:
+            any_stale = True
+
+    if raise_if_all_fail and first_exc is not None and not any_stale and not results:
+        raise first_exc
+    return results
+
+
 async def fetch_aodp_prices(
     server: str,
     item_ids: list[str],
@@ -401,61 +474,26 @@ async def fetch_aodp_prices(
 ) -> list[dict[str, Any]]:
     """Consulta precios actuales en AODP usando caché SQLite y peticiones agrupadas con gzip."""
     srv = validate_server(server)
-    unique_ids = list(dict.fromkeys([i.strip() for i in item_ids if i.strip()]))
-    if not unique_ids:
-        return []
-
     loc_str = ",".join(locations) if locations else ""
     qual_str = ",".join(str(q) for q in qualities) if qualities else ""
+    params: dict[str, str] = {}
+    if loc_str:
+        params["locations"] = loc_str
+    if qual_str:
+        params["qualities"] = qual_str
 
-    results: list[dict[str, Any]] = []
-    missing_ids: list[str] = []
-
-    for item_id in unique_ids:
-        ck = f"prices:{srv}:{item_id}:{loc_str}:{qual_str}"
-        cached = db.get_cached_json("price_cache", ck, ttl_seconds)
-        if cached is not None:
-            results.extend(cached)
-        else:
-            missing_ids.append(item_id)
-
-    if not missing_ids:
-        return results
-
-    base = AODP_SERVERS[srv]
-    for batch in _chunk_item_ids(missing_ids):
-        encoded_items = ",".join(quote(x, safe="@") for x in batch)
-        params: dict[str, str] = {}
-        if loc_str:
-            params["locations"] = loc_str
-        if qual_str:
-            params["qualities"] = qual_str
-        url = f"{base}/api/v2/stats/prices/{encoded_items}.json"
-        try:
-            payload = await _get_json_with_retry(url, params=params, timeout=12.0)
-        except Exception:
-            used_stale = False
-            for iid in batch:
-                ck = f"prices:{srv}:{iid}:{loc_str}:{qual_str}"
-                stale = db.get_cached_json("price_cache", ck, None)
-                if stale is not None:
-                    results.extend(stale)
-                    used_stale = True
-            if not used_stale and not results:
-                raise
-            continue
-
-        grouped: dict[str, list[dict[str, Any]]] = {x: [] for x in batch}
-        for row in payload:
-            iid = row.get("item_id")
-            if iid in grouped:
-                grouped[iid].append(row)
-        for iid, rows in grouped.items():
-            ck = f"prices:{srv}:{iid}:{loc_str}:{qual_str}"
-            db.set_cached_json("price_cache", ck, rows, server=srv)
-        results.extend(payload)
-
-    return results
+    return await _fetch_aodp_batched(
+        server=srv,
+        item_ids=item_ids,
+        cache_table="price_cache",
+        cache_key_fn=lambda iid: f"prices:{srv}:{iid}:{loc_str}:{qual_str}",
+        ttl_seconds=ttl_seconds,
+        endpoint_kind="prices",
+        params=params,
+        max_chars=1800,
+        timeout=12.0,
+        raise_if_all_fail=True,
+    )
 
 
 async def _get_json_with_retry(url: str, params: dict[str, Any], timeout: float = 12.0) -> Any:
@@ -479,56 +517,28 @@ async def fetch_aodp_history_batch(
 ) -> list[dict[str, Any]]:
     """Consulta el historial de volumen/precios en lotes con caché de 1h y protección contra 429."""
     srv = validate_server(server)
-    unique_ids = list(dict.fromkeys([i.strip() for i in item_ids if i.strip()]))
-    if not unique_ids:
-        return []
-
     loc_str = ",".join(locations) if locations else ""
     qual_str = ",".join(str(q) for q in qualities) if qualities else ""
-    results: list[dict[str, Any]] = []
-    missing_ids: list[str] = []
+    params: dict[str, str | int] = {"time-scale": time_scale}
+    if loc_str:
+        params["locations"] = loc_str
+    if qual_str:
+        params["qualities"] = qual_str
 
-    for item_id in unique_ids:
-        ck = f"histb:{srv}:{item_id}:{loc_str}:{qual_str}:{time_scale}"
-        cached = db.get_cached_json("history_cache", ck, ttl_seconds)
-        if cached is not None:
-            results.extend(cached)
-        else:
-            missing_ids.append(item_id)
+    return await _fetch_aodp_batched(
+        server=srv,
+        item_ids=item_ids,
+        cache_table="history_cache",
+        cache_key_fn=lambda iid: f"histb:{srv}:{iid}:{loc_str}:{qual_str}:{time_scale}",
+        ttl_seconds=ttl_seconds,
+        endpoint_kind="history",
+        params=params,
+        max_chars=1400,
+        timeout=14.0,
+        raise_if_all_fail=False,
+    )
 
-    if not missing_ids:
-        return results
 
-    base = AODP_SERVERS[srv]
-    for batch in _chunk_item_ids(missing_ids, max_chars=1400):
-        encoded_items = ",".join(quote(x, safe="@") for x in batch)
-        params: dict[str, str | int] = {"time-scale": time_scale}
-        if loc_str:
-            params["locations"] = loc_str
-        if qual_str:
-            params["qualities"] = qual_str
-        url = f"{base}/api/v2/stats/history/{encoded_items}.json"
-        try:
-            payload = await _get_json_with_retry(url, params=params, timeout=14.0)
-        except Exception:
-            for iid in batch:
-                ck = f"histb:{srv}:{iid}:{loc_str}:{qual_str}:{time_scale}"
-                stale = db.get_cached_json("history_cache", ck, None)
-                if stale is not None:
-                    results.extend(stale)
-            continue
-
-        grouped: dict[str, list[dict[str, Any]]] = {x: [] for x in batch}
-        for block in payload:
-            iid = block.get("item_id")
-            if iid in grouped:
-                grouped[iid].append(block)
-        for iid, blocks in grouped.items():
-            ck = f"histb:{srv}:{iid}:{loc_str}:{qual_str}:{time_scale}"
-            db.set_cached_json("history_cache", ck, blocks, server=srv)
-        results.extend(payload)
-
-    return results
 
 
 async def fetch_aodp_history(

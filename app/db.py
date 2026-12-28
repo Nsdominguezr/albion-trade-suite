@@ -615,61 +615,95 @@ _ARB_CAT_MAP: dict[str, tuple[str, ...]] = {
 }
 
 
-def _query_arb_tier_slice(cat_name: str, tier: int, ench_cond: str, limit: int) -> list[dict[str, Any]]:
+def _query_arb_tier_slice(
+    cat_name: str,
+    tier: int,
+    ench_cond: str,
+    limit: int,
+    balance_artifacts: bool = True,
+) -> list[dict[str, Any]]:
+    art_expr = (
+        "(r.output_id LIKE '%_AVALON%' OR r.output_id LIKE '%_FEY%' "
+        "OR r.output_id LIKE '%_ROYAL%' OR r.output_id LIKE '%_HELL%' "
+        "OR r.output_id LIKE '%_MORGANA%' OR r.output_id LIKE '%_KEEPER%' "
+        "OR r.output_id LIKE '%_UNDEAD%' OR r.output_id LIKE '%_HERETIC%')"
+    )
+    base_sql = f"""
+        SELECT
+            r.output_id AS unique_name,
+            r.family_key,
+            r.tier,
+            r.enchant,
+            r.weight,
+            c.name_es,
+            c.name_en,
+            c.category
+        FROM crafting_recipes r
+        JOIN items_catalog c ON c.unique_name = r.output_id
+        WHERE c.category = ?
+          AND r.tier = ?
+          AND {ench_cond}
+          AND r.output_id NOT LIKE '%TOOL%'
+          AND r.output_id NOT LIKE '%CRYSTAL%'
+          AND r.output_id NOT LIKE '%INSIGHT%'
+          AND r.output_id NOT LIKE '%GATHERER%'
+    """
     with get_conn() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT
-                r.output_id AS unique_name,
-                r.family_key,
-                r.tier,
-                r.enchant,
-                r.weight,
-                c.name_es,
-                c.name_en,
-                c.category
-            FROM crafting_recipes r
-            JOIN items_catalog c ON c.unique_name = r.output_id
-            WHERE c.category = ?
-              AND r.tier = ?
-              AND {ench_cond}
-              AND r.output_id NOT LIKE '%TOOL%'
-              AND r.output_id NOT LIKE '%CRYSTAL%'
-              AND r.output_id NOT LIKE '%INSIGHT%'
-              AND r.output_id NOT LIKE '%GATHERER%'
-            ORDER BY
-                CASE
-                    WHEN r.output_id LIKE '%_AVALON%'
-                      OR r.output_id LIKE '%_FEY%'
-                      OR r.output_id LIKE '%_ROYAL%'
-                      OR r.output_id LIKE '%_HELL%'
-                      OR r.output_id LIKE '%_MORGANA%'
-                      OR r.output_id LIKE '%_KEEPER%'
-                      OR r.output_id LIKE '%_UNDEAD%' THEN 1
-                    ELSE 0
-                END ASC,
-                r.enchant ASC,
-                r.output_id ASC
-            LIMIT ?
-            """,
-            (cat_name, tier, limit),
+        if not balance_artifacts or limit >= 80:
+            rows = conn.execute(
+                f"{base_sql} ORDER BY r.enchant ASC, r.output_id ASC LIMIT ?",
+                (cat_name, tier, limit),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+        base_lim = max(1, limit // 2)
+        art_lim = max(1, limit - base_lim)
+        base_rows = conn.execute(
+            f"{base_sql} AND NOT {art_expr} ORDER BY r.enchant ASC, r.output_id ASC LIMIT ?",
+            (cat_name, tier, base_lim),
         ).fetchall()
-    return [dict(r) for r in rows]
+        art_rows = conn.execute(
+            f"{base_sql} AND {art_expr} ORDER BY r.enchant ASC, r.output_id ASC LIMIT ?",
+            (cat_name, tier, art_lim),
+        ).fetchall()
+        combined = [dict(r) for r in base_rows] + [dict(r) for r in art_rows]
+        if len(combined) < limit:
+            seen = {r["unique_name"] for r in combined}
+            extra = conn.execute(
+                f"{base_sql} ORDER BY r.enchant ASC, r.output_id ASC LIMIT ?",
+                (cat_name, tier, limit * 2),
+            ).fetchall()
+            for r in extra:
+                if r["output_id" if "output_id" in r.keys() else "unique_name"] not in seen:
+                    combined.append(dict(r))
+                    seen.add(combined[-1]["unique_name"])
+                    if len(combined) >= limit:
+                        break
+        return combined[:limit]
 
 
-def _query_arb_category(cat_name: str, tier: int | None, limit: int, budget: int = 2_000_000) -> list[dict[str, Any]]:
+def _query_arb_category(
+    cat_name: str,
+    tier: int | None,
+    limit: int,
+    budget: int = 2_000_000,
+    deep_scan: bool = False,
+) -> list[dict[str, Any]]:
     if tier is not None:
         tiers = [tier]
-        ench_groups = [("r.enchant = 0", 0.5), ("r.enchant IN (1, 2)", 0.5)]
+        ench_groups = [("r.enchant = 0", 0.4), ("r.enchant IN (1, 2, 3)", 0.6)]
     elif budget < 800_000:
         tiers = [4, 5]
         ench_groups = [("r.enchant = 0", 0.65), ("r.enchant = 1", 0.35)]
+    elif deep_scan:
+        tiers = [4, 5, 6, 7, 8]
+        ench_groups = [("r.enchant = 0", 0.35), ("r.enchant IN (1, 2, 3)", 0.65)]
     elif budget >= 4_000_000:
-        tiers = [5, 6, 7]
-        ench_groups = [("r.enchant IN (1, 2)", 0.65), ("r.enchant = 0", 0.35)]
+        tiers = [5, 6, 7, 8]
+        ench_groups = [("r.enchant IN (1, 2, 3)", 0.6), ("r.enchant = 0", 0.4)]
     else:
-        tiers = [4, 5, 6, 7]
-        ench_groups = [("r.enchant = 0", 0.5), ("r.enchant IN (1, 2)", 0.5)]
+        tiers = [4, 5, 6, 7, 8]
+        ench_groups = [("r.enchant = 0", 0.4), ("r.enchant IN (1, 2, 3)", 0.6)]
 
     per_tier = max(4, limit // len(tiers))
     merged: list[dict[str, Any]] = []
@@ -684,17 +718,20 @@ def _query_arb_category(cat_name: str, tier: int | None, limit: int, budget: int
 def get_arbitrage_candidates(
     category: str = "all",
     tier: int | None = None,
-    limit: int = 140,
+    limit: int = 450,
     budget: int = 2_000_000,
+    deep_scan: bool = False,
 ) -> list[dict[str, Any]]:
     """Devuelve candidatos de equipo desde SQLite adaptados al capital, categoría y Tier."""
     cats = _ARB_CAT_MAP.get(category, _ARB_CAT_MAP["all"])
+    eff_limit = max(limit, 1500) if deep_scan else limit
     if len(cats) == 1:
-        return _query_arb_category(cats[0], tier, limit, budget=budget)
-    per_cat = max(12, limit // len(cats))
+        return _query_arb_category(cats[0], tier, eff_limit, budget=budget, deep_scan=deep_scan)
+    per_cat = max(12, eff_limit // len(cats))
     merged: list[dict[str, Any]] = []
     for cat_name in cats:
-        merged.extend(_query_arb_category(cat_name, tier, per_cat, budget=budget))
-    return merged[:limit]
+        merged.extend(_query_arb_category(cat_name, tier, per_cat, budget=budget, deep_scan=deep_scan))
+    return merged[:eff_limit]
+
 
 

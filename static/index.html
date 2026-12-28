@@ -324,6 +324,7 @@
           <div>
             <div class="neo-well p-1 rounded-xl flex flex-wrap items-center gap-1 text-xs">
               <button type="button" data-arbstrat="bm_instant" class="arb-strat-btn px-3 py-1.5 rounded-lg font-semibold transition">Black Market (Venta ya)</button>
+              <button type="button" data-arbstrat="bm_order" class="arb-strat-btn px-3 py-1.5 rounded-lg font-semibold transition">Black Market (Publicar)</button>
               <button type="button" data-arbstrat="caerleon_sell" class="arb-strat-btn px-3 py-1.5 rounded-lg font-semibold transition">Hacia Caerleon</button>
               <button type="button" data-arbstrat="royal_to_royal" class="arb-strat-btn px-3 py-1.5 rounded-lg font-semibold transition">Rutas Seguras (Sin Roja)</button>
             </div>
@@ -344,15 +345,21 @@
               <option value="1440">Datos máx. 24h</option>
             </select>
             <select id="arbMinVolFilter" class="neo-well rounded-xl px-2.5 py-1.5 text-xs">
-              <option value="0">Cualquier venta/día</option>
-              <option value="5" selected>Mín. 5 ventas/día</option>
+              <option value="0" selected>Cualquier venta/día</option>
+              <option value="1">Mín. 1 venta/día</option>
+              <option value="5">Mín. 5 ventas/día</option>
               <option value="15">Mín. 15 ventas/día</option>
               <option value="30">Mín. 30 ventas/día</option>
+            </select>
+            <select id="arbSortMode" class="neo-well rounded-xl px-2.5 py-1.5 text-xs">
+              <option value="smart" selected>Orden: Confianza + Retorno</option>
+              <option value="net_profit">Orden: Mayor ganancia/u</option>
+              <option value="roi">Orden: Mayor ROI %</option>
             </select>
           </div>
         </div>
 
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs items-center">
+        <div class="grid grid-cols-1 md:grid-cols-4 gap-2.5 text-xs items-center">
           <div class="neo-well rounded-xl px-3 py-2 flex items-center justify-between gap-2">
             <div>
               <div class="text-muted text-[11px]">Tu Capital (silver):</div>
@@ -373,6 +380,13 @@
               <div class="text-[10px] text-muted">Oculta trampas y datos viejos</div>
             </div>
             <input id="arbReliableOnly" type="checkbox" class="accent-[#c9a66b]" />
+          </label>
+          <label class="neo-well rounded-xl px-3 py-2 flex items-center justify-between gap-2 cursor-pointer">
+            <div>
+              <div class="text-[11px]">Escaneo profundo</div>
+              <div class="text-[10px] text-muted">Catálogo T4–T8 completo (~3s)</div>
+            </div>
+            <input id="arbDeepScan" type="checkbox" class="accent-[#c9a66b]" />
           </label>
         </div>
 
@@ -398,7 +412,7 @@
               <h2 class="text-sm font-semibold">Oportunidades Verificadas con Ventas/Día</h2>
               <p class="text-xs text-muted">Toca una ruta para ver si el precio es seguro, cuántas comprar y el mapa.</p>
             </div>
-            <span class="text-[10px] text-muted font-mono">Calidad exacta · Sin cruces Q1/Q3</span>
+            <span class="text-[10px] text-muted font-mono">Calidad exacta Q1–Q4 · Sin cruces</span>
           </div>
           <div id="arbCardsList" class="space-y-2.5 max-h-[680px] overflow-y-auto pr-1"></div>
         </div>
@@ -438,6 +452,7 @@
                 <div class="text-[10px] uppercase tracking-wider text-muted">Cómo Vender (<span id="arbPlanSellCity">—</span>)</div>
                 <div class="flex justify-between gap-2"><span id="arbSellTargetLbl" class="text-muted">Venta destino:</span><span id="arbSellTargetVal" class="font-mono font-semibold text-brass">—</span></div>
                 <div class="flex justify-between gap-2"><span class="text-muted">Media 7 días:</span><span id="arbHistAvgVal" class="font-mono">—</span></div>
+                <div class="flex justify-between gap-2"><span class="text-muted">Aguanta caída:</span><span id="arbCushionVal" class="font-mono text-sage">—</span></div>
               </div>
             </div>
 

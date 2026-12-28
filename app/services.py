@@ -255,7 +255,7 @@ async def get_item_market_view(
     markets: list[dict[str, Any]] = []
     for city in CITIES:
         row = by_city_qual.get((city, quality), {})
-        sell_min = None if city == "Black Market" else _clean_price(row.get("sell_price_min"))
+        sell_min = _clean_price(row.get("sell_price_min"))
         sell_max = None if city == "Black Market" else _clean_price(row.get("sell_price_max"))
         buy_max = _clean_price(row.get("buy_price_max"))
         sell_age = age_minutes(row.get("sell_price_min_date"))
@@ -387,6 +387,15 @@ def _summarize_7d_history(blocks: list[dict[str, Any]]) -> dict[tuple[str, int, 
     return stats
 
 
+def _freshness_info(age_min: int) -> tuple[str, str]:
+    """Clasifica la frescura del dato de precio al estilo Albion Market."""
+    if age_min <= 60:
+        return "fresh", "Fresco"
+    if age_min <= 360:
+        return "probable", "Probable"
+    return "stale", "Antiguo"
+
+
 async def scan_arbitrage(
     server: str = "west",
     premium: bool = True,
@@ -399,12 +408,20 @@ async def scan_arbitrage(
     max_weight: float = 1250.0,
     min_daily_vol: float = 0.0,
     reliable_only: bool = False,
+    deep_scan: bool = False,
 ) -> list[dict[str, Any]]:
-    """Escáner v2 de flipping y Black Market con calidad estricta, historial 7d y control de riesgo."""
+    """Escáner v2 de flipping y Black Market (venta ya y publicar orden) con Q1-Q4 e historial 7d."""
     srv = clients.validate_server(server)
     budget = max(10_000, int(budget or 2_000_000))
 
-    db_candidates = db.get_arbitrage_candidates(category=category, tier=tier_filter, limit=140, budget=budget)
+    cand_limit = 1500 if deep_scan else 450
+    db_candidates = db.get_arbitrage_candidates(
+        category=category,
+        tier=tier_filter,
+        limit=cand_limit,
+        budget=budget,
+        deep_scan=deep_scan,
+    )
     item_map: dict[str, dict[str, Any]] = {}
     if db_candidates:
         for row in db_candidates:
@@ -443,12 +460,13 @@ async def scan_arbitrage(
     if not item_map:
         return []
 
+    scan_qualities = [1, 2, 3, 4]
     raw_prices = await clients.fetch_aodp_prices(
         srv,
         list(item_map.keys()),
         locations=CITIES,
-        qualities=[1, 2, 3],
-        ttl_seconds=120,
+        qualities=scan_qualities,
+        ttl_seconds=300 if deep_scan else 120,
     )
 
     grouped: dict[str, list[dict[str, Any]]] = {k: [] for k in item_map}
@@ -457,8 +475,12 @@ async def scan_arbitrage(
         if iid in grouped:
             grouped[iid].append(row)
 
-    buy_allowed = _ROYAL_SAFE_HUBS if strategy in {"bm_instant", "caerleon_sell", "royal_to_royal"} else set(CITIES)
-    if strategy == "bm_instant":
+    buy_allowed = (
+        _ROYAL_SAFE_HUBS
+        if strategy in {"bm_instant", "bm_order", "caerleon_sell", "royal_to_royal"}
+        else set(CITIES)
+    )
+    if strategy in {"bm_instant", "bm_order"}:
         sell_allowed = {"Black Market"}
     elif strategy == "caerleon_sell":
         sell_allowed = {"Caerleon"}
@@ -473,7 +495,7 @@ async def scan_arbitrage(
         if not all_rows:
             continue
 
-        for q_val in (1, 2, 3):
+        for q_val in scan_qualities:
             # Regla estricta: jamás cruzar calidades entre compra y venta.
             rows_q = [r for r in all_rows if int(r.get("quality") or 1) == q_val]
             if not rows_q:
@@ -484,11 +506,14 @@ async def scan_arbitrage(
                 r = next((x for x in rows_q if x.get("city") == city), None)
                 if not r:
                     continue
-                sell_min = None if city == "Black Market" else _clean_price(r.get("sell_price_min"))
+                sell_min = _clean_price(r.get("sell_price_min"))
                 buy_max = _clean_price(r.get("buy_price_max"))
-                sell_age = None if city == "Black Market" else age_minutes(r.get("sell_price_min_date"))
+                sell_age = age_minutes(r.get("sell_price_min_date"))
                 buy_age = age_minutes(r.get("buy_price_max_date"))
-                best_age = buy_age if city == "Black Market" else sell_age
+                if city == "Black Market":
+                    best_age = sell_age if strategy == "bm_order" else buy_age
+                else:
+                    best_age = sell_age
                 if sell_min is not None or buy_max is not None:
                     city_rows.append(
                         {
@@ -533,9 +558,14 @@ async def scan_arbitrage(
                 if c["city"] not in sell_allowed:
                     continue
                 if c["city"] == "Black Market":
-                    s_price = c["buy_max"]
-                    s_age = c["buy_age"]
-                    s_kind = "bm_instant"
+                    if strategy == "bm_order":
+                        s_price = max(1, c["sell_min"] - 1) if c["sell_min"] is not None else None
+                        s_age = c["sell_age"]
+                        s_kind = "bm_order"
+                    else:
+                        s_price = c["buy_max"]
+                        s_age = c["buy_age"]
+                        s_kind = "bm_instant"
                 else:
                     s_price = c["sell_min"]
                     s_age = c["sell_age"]
@@ -569,7 +599,13 @@ async def scan_arbitrage(
                 continue
 
             roi_pct = round((net_profit / max(1, best_buy["eff_buy"])) * 100.0, 1)
+            break_even_sell = round(best_buy["eff_buy"] / max(0.01, 1.0 - best_sell["tax"]))
+            cushion_pct = round(
+                max(0.0, ((best_sell["price"] - break_even_sell) / max(1, best_sell["price"])) * 100.0),
+                1,
+            )
             worst_age = max(best_buy["age_min"], best_sell["age_min"])
+            freshness_level, freshness_label = _freshness_info(worst_age)
             bm_row = next((c for c in city_rows if c["city"] == "Black Market"), None)
             cl_row = next((c for c in city_rows if c["city"] == "Caerleon"), None)
 
@@ -598,12 +634,17 @@ async def scan_arbitrage(
                     "sell_kind": best_sell["kind"],
                     "sell_age_min": best_sell["age_min"],
                     "alt_sell_bm": bm_row["buy_max"] if bm_row else None,
+                    "alt_sell_bm_order": bm_row["sell_min"] if bm_row else None,
                     "alt_sell_caerleon": cl_row["sell_min"] if cl_row else None,
                     "tax_pct": round(best_sell["tax"] * 100.0, 1),
+                    "break_even_sell": break_even_sell,
+                    "cushion_pct": cushion_pct,
                     "net_profit": net_profit,
                     "roi_pct": roi_pct,
                     "silver_per_kg": round(net_profit / meta["weight"], 1),
                     "age_min": worst_age,
+                    "freshness_level": freshness_level,
+                    "freshness_label": freshness_label,
                     "cities": city_rows,
                 }
             )
@@ -620,7 +661,7 @@ async def scan_arbitrage(
         key=lambda o: min(max(1, budget // max(1, o["buy_price"])), 40) * o["net_profit"],
         reverse=True,
     )
-    top_slice = affordable_ops[:45]
+    top_slice = affordable_ops[:90]
     top_ids = list(dict.fromkeys([o["unique_name"] for o in top_slice]))
     dest_locs = list(dict.fromkeys([o["sell_city"] for o in top_slice]))
 
@@ -630,7 +671,7 @@ async def scan_arbitrage(
             srv,
             top_ids,
             locations=dest_locs,
-            qualities=[1, 2, 3],
+            qualities=scan_qualities,
             time_scale=24,
             ttl_seconds=3600,
         )
@@ -700,10 +741,16 @@ async def scan_arbitrage(
         )
 
     trust_order = {"high": 0, "medium": 1, "risk": 2}
-    final_results.sort(
-        key=lambda r: (trust_order.get(r["trust_level"], 2), -r["trip_profit"], -r["net_profit"])
-    )
+    if strategy == "bm_order":
+        final_results.sort(
+            key=lambda r: (trust_order.get(r["trust_level"], 2), -r["net_profit"], -r["trip_profit"])
+        )
+    else:
+        final_results.sort(
+            key=lambda r: (trust_order.get(r["trust_level"], 2), -r["trip_profit"], -r["net_profit"])
+        )
     return final_results
+
 
 
 def _extract_best_price(rows: list[dict[str, Any]], item_id: str, preferred_city: str | None = None, mode: str = "buy") -> tuple[int | None, str]:
