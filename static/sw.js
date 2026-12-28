@@ -1,4 +1,4 @@
-const SHELL_CACHE = "albion-suite-shell-v7";
+const SHELL_CACHE = "albion-suite-shell-v8";
 const ICON_CACHE = "albion-icons-v1";
 const SHELL_ASSETS = ["/", "/static/index.html", "/static/app.js", "/static/manifest.json", "/static/icon.svg"];
 
