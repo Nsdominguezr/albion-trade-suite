@@ -123,16 +123,21 @@ The application uses a **Local-First** modular monolith (Python FastAPI BFF + st
 
 ```mermaid
 flowchart LR
-    UI["Frontend SPA<br/>(static/index.html + app.js)<br/>Glassmorphism / Responsive"] -->|HTTP REST JSON| API["FastAPI Server<br/>(app/main.py)"]
-    API --> SVC["Domain Services<br/>(app/services.py)<br/>Arbitrage / Crafting / Mounts / Builds"]
-    SVC --> DB[("Local SQLite<br/>data/albion_local.db<br/>Catalog + Caches + Watchlist")]
-    SVC --> CLI["Async HTTP Clients<br/>(app/clients.py · gzip)"]
+    subgraph CLIENT["Local / LAN Client"]
+        DESK["Desktop Launcher<br/>(desktop.py · PyWebView/App)"] --> UI
+        UI["Frontend SPA<br/>(index.html + app.js)<br/>PWA / LAN QR"] <--> SW["Service Worker (sw.js)<br/>Shell Network-First · Icons Cache-First"]
+    end
 
-    CLI -->|Prices, History, Gold| AODP["Albion Online Data Project<br/>west / europe / east"]
-    CLI -->|ES-ES/EN-US Catalog + Recipes| DUMP["ao-data/ao-bin-dumps<br/>formatted/items.json + items.json"]
-    CLI -->|PvP Events & Battles<br/>5s Timeout + Fallback| GI["Albion Gameinfo API<br/>(Official)"]
-    CLI -->|Metadata & Recipes| OA["OpenAlbion API v3"]
-    UI -->|PNG Sprites| RND["render.albiononline.com"]
+    UI -->|HTTP REST JSON| API["FastAPI Server<br/>(app/main.py · lifespan)"]
+    API --> SVC["Domain Services<br/>(app/services.py)<br/>BM Arbitrage · Crafting · Mounts · Builds"]
+    SVC <--> DB[("Local SQLite<br/>data/albion_local.db<br/>Catalog + Recipes + Caches + Watchlist")]
+    SVC --> CLI["Async HTTP Clients<br/>(app/clients.py · gzip · Semaphore 4)"]
+    CLI <-->|Cache Read-Through + Stale Fallback| DB
+
+    CLI -->|Prices, History, Gold + 429 Retry| AODP["Albion Online Data Project<br/>west / europe / east"]
+    CLI -->|ES/EN Catalog + Official Recipes| DUMP["ao-data/ao-bin-dumps<br/>formatted/items.json + items.json"]
+    CLI -->|PvP Events · 5s Timeout + Cache Fallback| GI["Albion Gameinfo API<br/>(Official)"]
+    SW -->|Cached PNG Sprites| RND["render.albiononline.com"]
 ```
 
 ---
@@ -144,14 +149,14 @@ albion-trade-suite/
 ├── app/
 │   ├── __init__.py       # Package initialization
 │   ├── db.py             # SQLite schema, connection manager, bilingual search & caches
-│   ├── clients.py        # Async HTTP clients (AODP, ao-bin-dumps, OpenAlbion, Gameinfo)
-│   ├── services.py       # Business logic: taxes, arbitrage, crafting, mounts & PvP builds
-│   └── main.py           # FastAPI entry point, lifespan startup & REST endpoints
+│   ├── clients.py        # Async HTTP clients (AODP, ao-bin-dumps, Gameinfo) with Semaphore(4)
+│   ├── services.py       # Business logic: taxes, BM arbitrage, crafting, mounts & PvP builds
+│   └── main.py           # FastAPI entry point, lifespan startup, LAN QR & REST endpoints
 ├── static/
 │   ├── index.html        # Responsive web UI (Sober Glassmorphism + Neumorphism)
 │   ├── app.js            # Client logic, Canvas charts & interactive SVG map
 │   ├── manifest.json     # PWA manifest for desktop & mobile installation
-│   ├── sw.js             # Minimal Service Worker for PWA shell
+│   ├── sw.js             # Service Worker (Network-First shell / Cache-First sprites)
 │   └── icon.svg          # App vector icon
 ├── tests/
 │   ├── __init__.py
@@ -178,7 +183,8 @@ albion-trade-suite/
    The regex `^T([1-8])_(.+?)(?:_LEVEL([1-4]))?(?:@([1-4]))?$` in `app/clients.py` groups both gear (`T6_2H_AXE_AVALON@2`) and enchanted refined resources (`T5_METALBAR_LEVEL1@1`) so users never have to type tiers or `@` suffixes.
 2. **AODP rate-limit compliance (`100 req/min`, `300 req/5min`):**
    * Requests always send `Accept-Encoding: gzip, deflate, br`.
-   * Item IDs are batched per request and cached in SQLite (`90s` prices, `300s` gold, `900s` history).
+   * Item IDs are batched per request with bounded concurrency (`asyncio.Semaphore(4)`), automatic HTTP `429` retry, and stale-cache fallback on network errors.
+   * Responses are cached in SQLite (`90s` inspector, `120s`–`300s` arbitrage scan, `300s` gold, `900s`–`3600s` history).
 3. **Graceful degradation for Gameinfo PvP API:**
    Calls use a short `5.0s` timeout and catch failures in `GameinfoUnavailableError`:
    * If cached builds exist in `pvp_builds_cache`, returns `status: "stale_cache"` with a notice.

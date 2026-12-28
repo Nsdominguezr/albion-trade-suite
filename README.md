@@ -127,16 +127,21 @@ La aplicación sigue una arquitectura monolítica modular **Local-First** (Backe
 
 ```mermaid
 flowchart LR
-    UI["Frontend SPA<br/>(static/index.html + app.js)<br/>Glassmorphism / Responsive"] -->|HTTP REST JSON| API["FastAPI Server<br/>(app/main.py)"]
-    API --> SVC["Servicios de Dominio<br/>(app/services.py)<br/>Arbitraje / Crafteo / Monturas / Builds"]
-    SVC --> DB[("SQLite Local<br/>data/albion_local.db<br/>Catálogo + Cachés + Watchlist")]
-    SVC --> CLI["Clientes HTTP Async<br/>(app/clients.py · gzip)"]
+    subgraph CLIENT["Cliente Local / LAN"]
+        DESK["Desktop Launcher<br/>(desktop.py · PyWebView/App)"] --> UI
+        UI["Frontend SPA<br/>(index.html + app.js)<br/>PWA / QR Wi-Fi"] <--> SW["Service Worker (sw.js)<br/>Shell Network-First · Icons Cache-First"]
+    end
 
-    CLI -->|Precios, Historial, Oro| AODP["Albion Online Data Project<br/>west / europe / east"]
-    CLI -->|Catálogo ES-ES/EN-US + Recetas| DUMP["ao-data/ao-bin-dumps<br/>formatted/items.json + items.json"]
-    CLI -->|Eventos y Batallas PvP<br/>Timeout 5s + Fallback| GI["Albion Gameinfo API<br/>(Oficial)"]
-    CLI -->|Metadatos y Recetas| OA["OpenAlbion API v3"]
-    UI -->|Íconos PNG| RND["render.albiononline.com"]
+    UI -->|HTTP REST JSON| API["FastAPI Server<br/>(app/main.py · lifespan)"]
+    API --> SVC["Servicios de Dominio<br/>(app/services.py)<br/>Arbitraje BM · Crafteo · Monturas · Builds"]
+    SVC <--> DB[("SQLite Local<br/>data/albion_local.db<br/>Catálogo + Recetas + Cachés + Watchlist")]
+    SVC --> CLI["Clientes HTTP Async<br/>(app/clients.py · gzip · Semaphore 4)"]
+    CLI <-->|Cache Read-Through + Stale Fallback| DB
+
+    CLI -->|Precios, Historial, Oro + Retry 429| AODP["Albion Online Data Project<br/>west / europe / east"]
+    CLI -->|Catálogo ES/EN + Recetas Oficiales| DUMP["ao-data/ao-bin-dumps<br/>formatted/items.json + items.json"]
+    CLI -->|Eventos PvP · Timeout 5s + Cache Fallback| GI["Albion Gameinfo API<br/>(Oficial)"]
+    SW -->|Sprites PNG cacheados| RND["render.albiononline.com"]
 ```
 
 ### Flujo de una consulta de objeto
@@ -156,14 +161,14 @@ albion-trade-suite/
 ├── app/
 │   ├── __init__.py       # Inicialización del paquete Python
 │   ├── db.py             # Esquema SQLite, gestión de conexiones, búsqueda bilingüe y cachés
-│   ├── clients.py        # Clientes HTTP asíncronos (AODP, ao-bin-dumps, OpenAlbion, Gameinfo)
-│   ├── services.py       # Reglas de negocio: impuestos, arbitraje, crafteo, monturas y builds PvP
-│   └── main.py           # Punto de entrada FastAPI, ciclo lifespan y definición de rutas REST
+│   ├── clients.py        # Clientes HTTP asíncronos (AODP, ao-bin-dumps, Gameinfo) con Semaphore(4)
+│   ├── services.py       # Reglas de negocio: impuestos, arbitraje BM, crafteo, monturas y builds PvP
+│   └── main.py           # Punto de entrada FastAPI, ciclo lifespan, LAN QR y definición de rutas REST
 ├── static/
 │   ├── index.html        # Interfaz web responsive (Glassmorphism + Neuromorfismo sobrio)
 │   ├── app.js            # Lógica reactiva del cliente, gráficas Canvas y mapa SVG interactivo
 │   ├── manifest.json     # Manifiesto PWA para instalar como app en PC y móvil
-│   ├── sw.js             # Service Worker mínimo para shell PWA
+│   ├── sw.js             # Service Worker (Network-First para shell / Cache-First para sprites)
 │   └── icon.svg          # Ícono vectorial de la aplicación
 ├── tests/
 │   ├── __init__.py
@@ -190,7 +195,8 @@ albion-trade-suite/
    La expresión regular `^T([1-8])_(.+?)(?:_LEVEL([1-4]))?(?:@([1-4]))?$` en `app/clients.py` normaliza tanto equipo (`T6_2H_AXE_AVALON@2`) como recursos refinados encantados (`T5_METALBAR_LEVEL1@1`) bajo una misma familia para que el usuario jamás tenga que teclear tiers ni `@`.
 2. **Respeto estricto a los límites de AODP (`100 req/min`, `300 req/5min`):**
    * Todas las peticiones incluyen `Accept-Encoding: gzip, deflate, br` (requisito de AODP para evitar el estrangulamiento de 1 petición cada 5 minutos).
-   * Los ítems se agrupan en lotes separados por coma y las respuestas se cachean en SQLite (`90s` precios, `300s` oro, `900s` historial).
+   * Los ítems se agrupan en lotes separados por coma con concurrencia acotada (`asyncio.Semaphore(4)`), reintento automático ante HTTP `429` y respaldo *stale* si falla la red.
+   * Las respuestas se cachean en SQLite (`90s` inspector, `120s`–`300s` escaneo de arbitraje, `300s` oro, `900s`–`3600s` historial).
 3. **Degradación elegante ante fallos de Gameinfo:**
    La API pública de killboards (`gameinfo.albiononline.com`) suele sufrir latencia o errores `502`/`504`. Por diseño, las llamadas usan *timeout* corto de `5.0s` y capturan cualquier error en `GameinfoUnavailableError`:
    * Si existe caché previa en `pvp_builds_cache`, devuelve `status: "stale_cache"` con un aviso visible.
