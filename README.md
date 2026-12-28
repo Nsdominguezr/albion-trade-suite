@@ -33,9 +33,9 @@ Dashboard web **100% local, responsive y sin dependencias en la nube** para anal
 
 | Módulo | Qué resuelve | Cómo funciona |
 | :--- | :--- | :--- |
-| **1. Buscador Bilingüe & 8 Mercados** | Consultar el precio de un objeto en todas las ciudades sin memorizar IDs internos (`T6_2H_AXE_AVALON@2`). | Buscas por nombre natural en **Español (`ES-ES`)** o **Inglés (`EN-US`)** y eliges **Tier (`T4`–`T8`)**, **Encantamiento (`.0`–`.4`)** y **Calidad (`Q1`–`Q5`)** con botones táctiles. Muestra `Sell Min`, `Sell Max`, `Buy Max`, *Spread %*, matriz `Q1–Q5` e historial. |
-| **2. Escáner de Arbitraje & Mapa** | Detectar dónde comprar barato y dónde vender más caro (incluyendo **Black Market**). | Calcula ganancia neta descontando impuestos reales (`4%` Premium / `8%` sin Premium + `2.5%` *setup fee*, o `0%` *setup fee* en venta directa al Black Market), `% ROI` y **`Silver / kg`**, proyectando la ruta en un mapa SVG del Continente Real. |
-| **3. Crafteo, Refinado & Monturas** | Saber si realmente ganas silver fabricando equipo, refinando o criando monturas. | **Equipo/Refinado:** aplica `RRR %`, tarifa de puesto, `Silver / Focus` y retorno de diarios (*journals*). **Monturas:** compara el ciclo completo (**cría en pastizal/perrera + comida + devolución de cría con/sin foco + talabartería**) contra comprar el animal adulto directo, mostrando el beneficio por día de isla. |
+| **1. Buscador Bilingüe & 8 Mercados** | Consultar el precio de cualquier ítem (equipo, recursos, **comidas, pociones y artefactos**) sin memorizar IDs internos (`T6_2H_AXE_AVALON@2`). | Buscas por nombre natural en **Español (`ES-ES`)** o **Inglés (`EN-US`)** con historial de **búsquedas recientes**, y eliges **Tier (`T4`–`T8`)**, **Encantamiento (`.0`–`.4`)** y **Calidad (`Q1`–`Q5`)** con botones táctiles. Muestra `Sell Min`, `Sell Max`, `Buy Max`, *Spread %*, mejor venta comparando **Black Market**, matriz `Q1–Q5` e historial. |
+| **2. Escáner de Arbitraje & Mapa v2** | Detectar rutas rentables reales (**Ciudad Real → Black Market**, **→ Caerleon** o **entre Ciudades Reales**). | Calcula ganancia neta descontando impuestos (`4%` Premium / `8%` sin Premium + `2.5%` *setup fee*, o `0%` *setup fee* en venta directa al Black Market) y soporta compra directa o **Orden de compra (`+2.5%`)**. Empareja **estrictamente misma calidad (`Q1–Q3`)**, adapta **Tiers** y tamaño de lote según tu **Capital** (tope de **25% de ventas/día en 7d**), filtra por liquidez mínima, detecta **precios trampa (`>1.9x` media 7d)** y marca cada ruta (`Confiable` / `Media` / `Precaución`). |
+| **3. Crafteo, Refinado & Monturas** | Saber en tiempo real si ganas silver fabricando equipo, consumibles, refinando o criando monturas. | Extrae **miles de recetas oficiales** de `ao-bin-dumps` en SQLite con recálculo **automático en vivo** al editar valores. **Crafteo/Refinado:** aplica `RRR %`, tarifa de puesto, `Silver / Focus` y retorno de diarios (*journals*). **Monturas:** compara el ciclo completo (**Cría + Ensillar montura** en pastizal/perrera + comida + devolución de cría con/sin foco) contra **Solo ensillar** comprando el animal adulto, mostrando beneficio por día de isla. |
 | **4. Pulso del Oro & Watchlist** | Seguir el tipo de cambio Silver ↔ Gold y vigilar precios objetivos. | Consulta el histórico del oro, lo respalda en SQLite local y evalúa alertas creadas por ti. |
 | **5. Builds PvP por tamaño de grupo** | Ver qué *builds* están ganando peleas según el contenido. | Clasifica eventos de **Gameinfo** en **Solo (`1`)**, **Grupo Chiquito (`2–7`)**, **Grupo Medio (`8–20`)** y **ZvZ (`20+`)**. Si la API oficial está caída, usa la caché local o muestra un aviso claro sin afectar el resto de la app. |
 
@@ -133,7 +133,7 @@ flowchart LR
     SVC --> CLI["Clientes HTTP Async<br/>(app/clients.py · gzip)"]
 
     CLI -->|Precios, Historial, Oro| AODP["Albion Online Data Project<br/>west / europe / east"]
-    CLI -->|Catálogo ES-ES + EN-US| DUMP["ao-data/ao-bin-dumps<br/>formatted/items.json"]
+    CLI -->|Catálogo ES-ES/EN-US + Recetas| DUMP["ao-data/ao-bin-dumps<br/>formatted/items.json + items.json"]
     CLI -->|Eventos y Batallas PvP<br/>Timeout 5s + Fallback| GI["Albion Gameinfo API<br/>(Oficial)"]
     CLI -->|Metadatos y Recetas| OA["OpenAlbion API v3"]
     UI -->|Íconos PNG| RND["render.albiononline.com"]
@@ -211,9 +211,9 @@ Una vez levantado el servidor, FastAPI expone documentación interactiva Swagger
 | `POST` | `/api/catalog/sync` | Fuerza la descarga y reindexado bilingüe desde `ao-bin-dumps`. |
 | `GET` | `/api/search?q={texto}&limit=20` | Busca familias de objetos en `ES-ES` y `EN-US`. |
 | `GET` | `/api/item/{family_key}` | Parámetros `tier`, `enchant`, `quality` (`1..5`), `server` (`west`/`europe`/`east`). |
-| `GET` | `/api/arbitrage` | Parámetros `server`, `premium` (`true`/`false`), `tier`, `max_age` (minutos). |
-| `GET` / `POST` | `/api/crafting/recipes` · `/calculate` | Lista recetas y calcula margen con `rrr_pct`, `station_fee_per_100` y diarios. |
-| `GET` / `POST` | `/api/mounts/recipes` · `/calculate` | Calcula rentabilidad de monturas (`flow`: `full` o `saddler`, `use_focus`, `qty`). |
+| `GET` | `/api/arbitrage` | Parámetros `server`, `premium`, `tier`, `max_age` (`720` = 12h por defecto en UI), `strategy` (`bm_instant`/`caerleon_sell`/`royal_to_royal`/`all`), `category`, `buy_mode` (`direct`/`buy_order`), `budget`, `min_vol` y `reliable_only`. |
+| `GET` / `POST` | `/api/crafting/recipes` · `/search` · `/variants/{family_key}` · `/calculate` | Lista destacadas, busca entre miles de recetas oficiales (`items.json`), consulta variantes y calcula margen en vivo (`rrr_pct`, `station_fee_per_100`, diarios). |
+| `GET` / `POST` | `/api/mounts/recipes` · `/search` · `/calculate` | Lista atajos, busca cualquier montura crafteable y calcula rentabilidad (`flow`: `full` o `saddler`, `use_focus`, `qty`). |
 | `GET` | `/api/gold?server=west&count=48` | Histórico del oro con respaldo en SQLite. |
 | `GET` / `POST` / `DELETE` | `/api/watchlist` · `/{id}` | Gestión y evaluación de alertas locales. |
 | `GET` | `/api/builds?server=west&content_type=solo` | Builds PvP (`solo`, `small`, `medium`, `zvz`) con manejo de indisponibilidad. |
@@ -222,21 +222,21 @@ Una vez levantado el servidor, FastAPI expone documentación interactiva Swagger
 
 ## Pruebas automatizadas
 
-Las pruebas usan un directorio temporal aislado (`ALBION_DATA_DIR`) y *mocks* de red para ejecutarse de forma determinista y sin consumir cuota de las APIs externas:
+Las pruebas usan un directorio temporal aislado (`ALBION_DATA_DIR`) y *mocks* de red para ejecutarse de forma determinista y sin consumir cuota de las APIs externas (`10 passed`):
 
 ```bash
 # Con el entorno virtual activado:
 pytest -v
 ```
 
-Cubren parseo de `UniqueName`, búsqueda bilingüe `ES-ES` + `EN-US`, tasas de impuestos (incluyendo exención de *setup fee* en Black Market), cálculos de crafteo y cría de monturas, CRUD de watchlist, rutas HTTP de FastAPI y el comportamiento ante caída de Gameinfo.
+Cubren parseo de `UniqueName`, búsqueda bilingüe `ES-ES` + `EN-US`, tasas de impuestos (incluyendo exención de *setup fee* en Black Market), extracción dinámica y cálculo de recetas de crafteo y monturas, **Arbitraje v2** (misma calidad estricta, demanda 7d, detección de precios trampa, adaptación por capital y orden de compra), CRUD de watchlist, rutas HTTP de FastAPI y el comportamiento ante caída de Gameinfo.
 
 ---
 
 ## Solución de problemas frecuentes
 
-* **La búsqueda devuelve pocos objetos al arrancar:** Si en el primer arranque no tenías internet o GitHub estuvo lento, la app cargó un catálogo mínimo de respaldo. Pulsa el botón **`Catálogo`** en la parte superior derecha (o llama a `POST /api/catalog/sync`) para descargar los miles de objetos completos.
-* **Un ítem aparece sin precio o con antigüedad alta:** Recuerda que AODP funciona por *crowdsourcing* (jugadores con `albiondata-client` mirando ese mercado). Si nadie ha abierto esa orden recientemente, amplía el filtro de antigüedad o prueba otra calidad.
+* **La búsqueda devuelve pocos objetos al arrancar:** Si en el primer arranque no tenías internet o GitHub estuvo lento, la app cargó un catálogo mínimo de respaldo. Pulsa el botón **`Catálogo`** en la parte superior derecha (o llama a `POST /api/catalog/sync`) para descargar los miles de objetos y recetas completos.
+* **Un ítem aparece sin precio o Arbitraje devuelve `0 rutas`:** Recuerda que AODP funciona por *crowdsourcing* (jugadores con `albiondata-client` mirando ese mercado) y en horarios valle el Black Market puede superar las 3h–12h sin escaneos recientes. Usa el filtro de antigüedad (`12h` / `24h`) o el botón rápido **`Ampliar a 24h y cualquier venta/día`**.
 * **Puerto `8000` ocupado:** Inicia el servidor en otro puerto con `uvicorn app.main:app --port 8080`.
 * **Resetear la caché local:** Detén el servidor y borra la carpeta `data/`; al volver a iniciar se reconstruirá limpia.
 
