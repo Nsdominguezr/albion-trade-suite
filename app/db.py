@@ -665,8 +665,8 @@ def _query_arb_category(cat_name: str, tier: int | None, limit: int, budget: int
         tiers = [4, 5]
         ench_groups = [("r.enchant = 0", 0.65), ("r.enchant = 1", 0.35)]
     elif budget >= 4_000_000:
-        tiers = [6, 7, 8]
-        ench_groups = [("r.enchant = 0", 0.35), ("r.enchant IN (1, 2)", 0.65)]
+        tiers = [5, 6, 7]
+        ench_groups = [("r.enchant IN (1, 2)", 0.65), ("r.enchant = 0", 0.35)]
     else:
         tiers = [4, 5, 6, 7]
         ench_groups = [("r.enchant = 0", 0.5), ("r.enchant IN (1, 2)", 0.5)]

@@ -420,12 +420,24 @@ function renderArbitrageView() {
         </div>
       </button>
     `;
-  }).join("") : `<div class="neo-well rounded-xl p-6 text-center text-xs text-muted">No hay rutas con tu capital y filtros actuales. Prueba ampliar el capital, las horas o bajar las ventas mínimas/día.</div>`;
+  }).join("") : `<div class="neo-well rounded-xl p-6 text-center text-xs text-muted">
+    <p>No hay rutas con tu capital y filtros actuales. Prueba ampliar el capital, las horas o bajar las ventas mínimas/día.</p>
+    <button type="button" id="arbWidenBtn" class="mt-3 neo-pill px-3 py-1.5 rounded-lg text-xs font-semibold text-brass">Ampliar a 24h y cualquier venta/día</button>
+  </div>`;
 
   document.querySelectorAll("[data-arb]").forEach((el) => el.addEventListener("click", () => {
     state.arbSelectedKey = el.dataset.arb;
     renderArbitrageView();
   }));
+  document.getElementById("arbWidenBtn")?.addEventListener("click", () => {
+    const ageEl = document.getElementById("arbAgeFilter");
+    const volEl = document.getElementById("arbMinVolFilter");
+    const relEl = document.getElementById("arbReliableOnly");
+    if (ageEl) ageEl.value = "1440";
+    if (volEl) volEl.value = "0";
+    if (relEl) relEl.checked = false;
+    loadArbitrage();
+  });
 
   const active = ops.find((o) => `${o.unique_name}:${o.quality}` === state.arbSelectedKey) || ops[0];
   if (!active) {

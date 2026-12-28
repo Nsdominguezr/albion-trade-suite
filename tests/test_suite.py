@@ -465,7 +465,8 @@ def test_arbitrage_v2_reliability_and_math(isolated_db, monkeypatch: pytest.Monk
 
     # Adaptación de Tiers según capital en get_arbitrage_candidates
     assert all(c["tier"] in (4, 5) for c in db.get_arbitrage_candidates(budget=300_000))
-    assert db.get_arbitrage_candidates(budget=5_000_000) == []  # T4/T5 no aparecen en preset alto >=4M
+    high_cands = db.get_arbitrage_candidates(budget=5_000_000)
+    assert all(c["tier"] in (5, 6, 7) for c in high_cands) and not any(c["tier"] == 4 for c in high_cands)
 
     # Con reliable_only=True la trampa desaparece y con buy_mode='buy_order' suma +2.5% setup fee
     with TestClient(app) as client:

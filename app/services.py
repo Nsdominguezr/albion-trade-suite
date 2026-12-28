@@ -655,12 +655,12 @@ async def scan_arbitrage(
         if is_anomaly:
             warnings.append(f"Precio actual muy alto vs media de 7 días ({hist_avg:,} s)")
         if o["age_min"] > 90:
-            warnings.append(f"Dato con {o['age_min']} min de antigüedad")
+            warnings.append(f"Dato con {o['age_min']} min de antigüedad (verifica in-game antes de viajar)")
 
-        if (not hist_available) or daily_vol < 3.0 or is_anomaly or o["age_min"] > 120:
+        if (not hist_available) or daily_vol < 3.0 or is_anomaly or o["age_min"] > 240:
             trust_level = "risk"
             trust_label = "Precaución"
-        elif daily_vol < 15.0 or (hist_avg > 0 and o["sell_price"] > hist_avg * 1.45) or o["age_min"] > 45:
+        elif daily_vol < 15.0 or (hist_avg > 0 and o["sell_price"] > hist_avg * 1.45) or o["age_min"] > 60:
             trust_level = "medium"
             trust_label = "Media"
         else:
