@@ -452,14 +452,15 @@
                 <div class="text-[10px] uppercase tracking-wider text-muted">Cómo Vender (<span id="arbPlanSellCity">—</span>)</div>
                 <div class="flex justify-between gap-2"><span id="arbSellTargetLbl" class="text-muted">Venta destino:</span><span id="arbSellTargetVal" class="font-mono font-semibold text-brass">—</span></div>
                 <div class="flex justify-between gap-2"><span class="text-muted">Media 7 días:</span><span id="arbHistAvgVal" class="font-mono">—</span></div>
+                <div class="flex justify-between gap-2"><span class="text-muted">Profit a Media 7d:</span><span id="arbHistProfitVal" class="font-mono">—</span></div>
                 <div class="flex justify-between gap-2"><span class="text-muted">Aguanta caída:</span><span id="arbCushionVal" class="font-mono text-sage">—</span></div>
               </div>
             </div>
 
-            <!-- Lote Seguro por Demanda y Capital -->
+            <!-- Lote Prudente por Demanda y Capital -->
             <div class="neo-well rounded-xl p-3.5 space-y-2 text-xs">
               <div class="flex items-center justify-between gap-2">
-                <span class="text-muted">Lote seguro (≤25% ventas/día):</span>
+                <span class="text-muted">Lote prudente (sin profundidad de libro):</span>
                 <span id="arbBatchSummary" class="font-mono font-bold text-sage">—</span>
               </div>
               <div class="w-full h-2 rounded-full bg-[#090d12] overflow-hidden border border-white/5">
@@ -714,6 +715,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=8"></script>
+  <script src="/static/app.js?v=9"></script>
 </body>
 </html>

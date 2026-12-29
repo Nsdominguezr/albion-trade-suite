@@ -686,6 +686,13 @@ async def scan_arbitrage(
         daily_vol = float(h["daily_vol"]) if h else 0.0
         hist_avg = int(h["hist_avg_price"]) if h else 0
 
+        hist_avg_profit: int | None = None
+        hist_avg_roi_pct: float | None = None
+        if hist_avg > 0:
+            hist_net_sell = round(hist_avg * (1.0 - (o["tax_pct"] / 100.0)))
+            hist_avg_profit = hist_net_sell - o["buy_price"]
+            hist_avg_roi_pct = round((hist_avg_profit / max(1, o["buy_price"])) * 100.0, 1)
+
         warnings: list[str] = []
         if not hist_available:
             warnings.append("Sin ventas recientes (7d) registradas en AODP para este destino")
@@ -695,6 +702,8 @@ async def scan_arbitrage(
         is_anomaly = hist_avg > 0 and o["sell_price"] > hist_avg * 1.9
         if is_anomaly:
             warnings.append(f"Precio actual muy alto vs media de 7 días ({hist_avg:,} s)")
+        elif hist_avg_profit is not None and hist_avg_profit <= 0:
+            warnings.append(f"A media de 7 días ({hist_avg:,} s) no da ganancia ({hist_avg_profit:,} s/u): posible pico temporal")
         if o["age_min"] > 90:
             warnings.append(f"Dato con {o['age_min']} min de antigüedad (verifica in-game antes de viajar)")
 
@@ -714,7 +723,9 @@ async def scan_arbitrage(
             continue
 
         max_by_budget = math.floor(budget / o["buy_price"]) if o["buy_price"] > 0 else 0
-        max_by_liq = max(1, round(daily_vol * 0.25)) if daily_vol > 0 else 1
+        # Sin profundidad de libro en AODP REST: acotar venta ya a máx. 5 uds (y órdenes publicadas a máx. 20 uds)
+        liq_cap = 5 if o["sell_kind"] == "bm_instant" else 20
+        max_by_liq = min(liq_cap, max(1, round(daily_vol * 0.25))) if daily_vol > 0 else 1
         rec_qty = min(max_by_budget, max_by_liq)
         demand_capped = max_by_budget > max_by_liq
 
@@ -726,6 +737,8 @@ async def scan_arbitrage(
                 **o,
                 "daily_vol": daily_vol,
                 "hist_avg_price": hist_avg,
+                "hist_avg_profit": hist_avg_profit,
+                "hist_avg_roi_pct": hist_avg_roi_pct,
                 "hist_available": hist_available,
                 "trust_level": trust_level,
                 "trust_label": trust_label,

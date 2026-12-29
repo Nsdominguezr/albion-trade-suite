@@ -446,12 +446,13 @@ def test_arbitrage_v2_reliability_and_math(isolated_db, monkeypatch: pytest.Monk
     bow = next(r for r in res if r["unique_name"] == "T4_2H_BOW")
     robe = next(r for r in res if r["unique_name"] == "T5_ARMOR_CLOTH_SET2")
 
-    # 280 ventas en últimos 7 días -> 40.0/día -> 25% = 10 uds; capital alcanza para 50 pero limita a 10 por demanda
+    # 280 ventas en últimos 7 días -> 40.0/día -> 25% = 10, pero en venta ya (bm_instant) se acota a máx. 5 uds por falta de profundidad de libro
     assert bow["daily_vol"] == 40.0
     assert bow["trust_level"] == "high"
-    assert bow["recommended_qty"] == 10
+    assert bow["recommended_qty"] == 5
     assert bow["demand_capped"] is True
     assert bow["net_profit"] == round(18000 * 0.96) - 10000
+    assert bow["hist_avg_profit"] == round(17500 * 0.96) - 10000
 
     # Trampa (90k vs media 20k) -> trust_level == "risk"
     assert robe["trust_level"] == "risk"
@@ -479,7 +480,7 @@ def test_arbitrage_v2_reliability_and_math(isolated_db, monkeypatch: pytest.Monk
 
 
 def test_bm_order_t8_q4_and_cushion(isolated_db, monkeypatch: pytest.MonkeyPatch):
-    """Valida modo Publicar en BM (bm_order), Tier 8, Calidad 4 Excelente, Aguanta % y deep_scan."""
+    """Valida modo Publicar en BM (bm_order), Tier 8, Calidad 4 Excelente, Aguanta % y tope realista de lotes."""
     import json
     from datetime import datetime, timedelta, timezone
     from fastapi.testclient import TestClient
@@ -497,14 +498,15 @@ def test_bm_order_t8_q4_and_cushion(isolated_db, monkeypatch: pytest.MonkeyPatch
 
     async def fake_prices(_server, _ids, **_kwargs):
         return [
-            # Q4 Excelente: Thetford 599,994 -> BM sell_min 1,200,001 (publicar a 1,200,000)
+            # Q4 Excelente: Thetford 599,994 -> BM sell_min 1,200,001 (publicar a 1,200,000) y buy_max 900,000
             {"item_id": "T8_ARMOR_CLOTH_SET1@1", "city": "Thetford", "quality": 4, "sell_price_min": 599994, "sell_price_min_date": now_iso, "buy_price_max": 0, "buy_price_max_date": now_iso},
-            {"item_id": "T8_ARMOR_CLOTH_SET1@1", "city": "Black Market", "quality": 4, "sell_price_min": 1200001, "sell_price_min_date": bm_2h_iso, "buy_price_max": 0, "buy_price_max_date": bm_2h_iso},
+            {"item_id": "T8_ARMOR_CLOTH_SET1@1", "city": "Black Market", "quality": 4, "sell_price_min": 1200001, "sell_price_min_date": bm_2h_iso, "buy_price_max": 900000, "buy_price_max_date": bm_2h_iso},
         ]
 
     async def fake_hist(*_args, **_kwargs):
         return [
-            {"item_id": "T8_ARMOR_CLOTH_SET1@1", "quality": 4, "location": "Black Market", "data": [{"item_count": 14, "avg_price": 1150000, "timestamp": now_iso}]},
+            # 1540 ventas en 7 días = 220/día -> bm_order cap 20 uds, bm_instant cap 5 uds
+            {"item_id": "T8_ARMOR_CLOTH_SET1@1", "quality": 4, "location": "Black Market", "data": [{"item_count": 1540, "avg_price": 1150000, "timestamp": now_iso}]},
         ]
 
     async def noop_catalog(force: bool = False):
@@ -519,7 +521,7 @@ def test_bm_order_t8_q4_and_cushion(isolated_db, monkeypatch: pytest.MonkeyPatch
             server="west",
             strategy="bm_order",
             max_age_minutes=720,
-            budget=2_000_000,
+            budget=20_000_000,
             deep_scan=True,
         )
     )
@@ -531,8 +533,22 @@ def test_bm_order_t8_q4_and_cushion(isolated_db, monkeypatch: pytest.MonkeyPatch
     assert item["sell_kind"] == "bm_order"
     assert item["sell_price"] == 1_200_000
     assert item["net_profit"] == round(1_200_000 * 0.96) - 599_994
+    assert item["hist_avg_profit"] == round(1_150_000 * 0.96) - 599_994
     assert item["cushion_pct"] == pytest.approx(47.9, abs=0.2)
     assert item["freshness_label"] == "Probable"
+    assert item["recommended_qty"] == 20
+
+    res_inst = asyncio.run(
+        services.scan_arbitrage(
+            server="west",
+            strategy="bm_instant",
+            max_age_minutes=720,
+            budget=20_000_000,
+            deep_scan=True,
+        )
+    )
+    assert len(res_inst) == 1
+    assert res_inst[0]["recommended_qty"] == 5
 
     with TestClient(app) as client:
         r_api = client.get("/api/arbitrage", params={"strategy": "bm_order", "max_age": 720, "deep_scan": True})

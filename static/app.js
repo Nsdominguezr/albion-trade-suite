@@ -442,10 +442,8 @@ function renderArbitrageView() {
         : "text-terracotta";
 
     const isOrderMode = op.sell_kind === "bm_order";
-    const profitMain = isOrderMode ? `+${fmt(op.net_profit)} s` : `+${fmt(op.trip_profit)} s`;
-    const batchLine = isOrderMode
-      ? `Neto/u · Lote ${op.recommended_qty}× (+${op.roi_pct}%)`
-      : `Compra ${op.recommended_qty}× · +${op.roi_pct}%`;
+    const profitMain = `+${fmt(op.net_profit)} s/u`;
+    const batchLine = `Lote ${op.recommended_qty}× (~${fmt(op.trip_profit)} s) · +${op.roi_pct}%`;
     const sellVerb = isOrderMode ? "Publicar" : "Vender";
     const sellAgeBadge = op.sell_city === "Black Market"
       ? `BM ${formatAgeShort(op.sell_age_min)}`
@@ -567,6 +565,17 @@ function renderArbitrageView() {
         : "Sell Order:";
   document.getElementById("arbSellTargetVal").textContent = `${fmt(active.sell_price)} s`;
   document.getElementById("arbHistAvgVal").textContent = active.hist_avg_price > 0 ? `${fmt(active.hist_avg_price)} s` : "Sin datos 7d";
+  const histProfitEl = document.getElementById("arbHistProfitVal");
+  if (histProfitEl) {
+    if (active.hist_avg_profit !== null && active.hist_avg_profit !== undefined) {
+      const sign = active.hist_avg_profit >= 0 ? "+" : "";
+      histProfitEl.textContent = `${sign}${fmt(active.hist_avg_profit)} s/u (${active.hist_avg_roi_pct}%)`;
+      histProfitEl.className = `font-mono ${active.hist_avg_profit > 0 ? "text-sage" : "text-terracotta"}`;
+    } else {
+      histProfitEl.textContent = "—";
+      histProfitEl.className = "font-mono text-muted";
+    }
+  }
   const cushionEl = document.getElementById("arbCushionVal");
   if (cushionEl) {
     cushionEl.textContent = `~${active.cushion_pct ?? 0}% (mín. ${fmt(active.break_even_sell)} s)`;
@@ -576,11 +585,14 @@ function renderArbitrageView() {
   const capPct = Math.min(100, Math.round((active.trip_investment / Math.max(1, budget)) * 100));
   document.getElementById("arbCapitalBar").style.width = `${capPct}%`;
   document.getElementById("arbInvestLabel").textContent = `Inv: ${fmt(active.trip_investment)} / ${fmt(budget)} s (${capPct}%)`;
-  document.getElementById("arbCapReason").textContent = active.demand_capped ? "Tope: demanda diaria" : "Tope: tu capital";
+  document.getElementById("arbCapReason").textContent = active.demand_capped ? "Tope: lote prudente" : "Tope: tu capital";
 
   const satHint = document.getElementById("arbSaturationHint");
-  if (active.demand_capped) {
-    satHint.textContent = `Tu capital alcanza para ${active.max_by_budget} uds, pero se sugiere máximo ${active.recommended_qty} (25% de las ventas diarias) para no tumbar el precio en ${active.sell_city}.`;
+  if (active.sell_kind === "bm_instant") {
+    satHint.textContent = `AODP REST no muestra cuántas unidades hay a ${fmt(active.buy_price)} s ni en la orden tope de ${fmt(active.sell_price)} s. Se limita a máx. ${active.recommended_qty} uds; verifica el stock in-game antes de comprar.`;
+    satHint.classList.remove("hidden");
+  } else if (active.demand_capped) {
+    satHint.textContent = `Tu capital alcanza para ${active.max_by_budget} uds, pero se sugiere máximo ${active.recommended_qty} uds para publicar sin saturar el libro ni inmovilizar tanta plata.`;
     satHint.classList.remove("hidden");
   } else {
     satHint.classList.add("hidden");
