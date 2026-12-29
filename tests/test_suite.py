@@ -64,6 +64,8 @@ def test_tax_rates():
     assert services.calculate_tax_rate("Caerleon", premium=False) == pytest.approx(0.105)
     assert services.calculate_tax_rate("Black Market", premium=True) == pytest.approx(0.04)
     assert services.calculate_tax_rate("Black Market", premium=False) == pytest.approx(0.08)
+    assert services.calculate_tax_rate("Black Market", premium=True, is_sell_order=True) == pytest.approx(0.065)
+    assert services.calculate_tax_rate("Black Market", premium=False, is_sell_order=True) == pytest.approx(0.105)
 
 
 def test_crafting_and_mount_profit_math(isolated_db, monkeypatch: pytest.MonkeyPatch):
@@ -532,9 +534,10 @@ def test_bm_order_t8_q4_and_cushion(isolated_db, monkeypatch: pytest.MonkeyPatch
     assert item["quality_label"] == "Excelente"
     assert item["sell_kind"] == "bm_order"
     assert item["sell_price"] == 1_200_000
-    assert item["net_profit"] == round(1_200_000 * 0.96) - 599_994
-    assert item["hist_avg_profit"] == round(1_150_000 * 0.96) - 599_994
-    assert item["cushion_pct"] == pytest.approx(47.9, abs=0.2)
+    assert item["tax_pct"] == pytest.approx(6.5)
+    assert item["net_profit"] == round(1_200_000 * 0.935) - 599_994
+    assert item["hist_avg_profit"] == round(1_150_000 * 0.935) - 599_994
+    assert item["cushion_pct"] == pytest.approx(46.5, abs=0.2)
     assert item["freshness_label"] == "Probable"
     assert item["recommended_qty"] == 20
 

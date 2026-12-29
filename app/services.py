@@ -170,10 +170,12 @@ MOUNT_RECIPES: list[dict[str, Any]] = [
 ]
 
 
-def calculate_tax_rate(sell_city: str, premium: bool) -> float:
-    """Calcula la tasa de impuesto de mercado + setup fee (sin setup fee en Black Market)."""
+def calculate_tax_rate(sell_city: str, premium: bool, is_sell_order: bool | None = None) -> float:
+    """Calcula impuesto de mercado (4%/8%) + 2.5% setup fee al crear orden (0% setup fee solo en venta ya al BM)."""
     market_tax = 0.04 if premium else 0.08
-    setup_fee = 0.0 if sell_city == "Black Market" else 0.025
+    if is_sell_order is None:
+        is_sell_order = sell_city != "Black Market"
+    setup_fee = 0.025 if is_sell_order else 0.0
     return market_tax + setup_fee
 
 
@@ -572,7 +574,7 @@ async def scan_arbitrage(
                     s_kind = "sell_order"
                 if s_price is None or s_age is None or s_age > max_age_minutes:
                     continue
-                tax = calculate_tax_rate(c["city"], premium)
+                tax = calculate_tax_rate(c["city"], premium, is_sell_order=(s_kind != "bm_instant"))
                 net_sell_unit = round(s_price * (1.0 - tax))
                 sell_candidates.append(
                     {

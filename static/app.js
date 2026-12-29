@@ -322,7 +322,7 @@ async function loadInspector() {
 
 const ARB_STRAT_HINTS = {
   bm_instant: "Compra barato en ciudad real y vende directo a las órdenes del Black Market (4% / 8% impuesto, sin esperar).",
-  bm_order: "Compra barato en ciudad real y publica orden de venta en el Black Market (-1s sobre mínimo, 4% / 8% impuesto; requiere esperar demanda BM).",
+  bm_order: "Compra barato en ciudad real y publica orden de venta en el Black Market (-1s sobre mínimo, 6.5% / 10.5% impuesto + 2.5% setup; requiere esperar demanda BM).",
   caerleon_sell: "Compra en ciudad real y publica orden de venta en el mercado de Caerleon (6.5% / 10.5% impuesto).",
   royal_to_royal: "Compra y vende solo entre ciudades reales seguras (0% riesgo de Zona Roja).",
 };
