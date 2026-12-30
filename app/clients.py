@@ -403,51 +403,82 @@ async def _fetch_aodp_batched(
     max_chars: int,
     timeout: float,
     raise_if_all_fail: bool,
+    concurrency: int = 4,
+    batch_delay_s: float = 0.0,
+    progress_cb: Any = None,
 ) -> list[dict[str, Any]]:
-    """Consulta lotes de AODP en paralelo acotado (máx 4) con caché SQLite y respaldo stale."""
+    """Consulta lotes de AODP en paralelo acotado con caché SQLite masiva y respaldo stale."""
     unique_ids = list(dict.fromkeys([i.strip() for i in item_ids if i.strip()]))
     if not unique_ids:
         return []
 
+    keys_by_id = {iid: cache_key_fn(iid) for iid in unique_ids}
+    cached_map = db.get_cached_json_bulk(cache_table, list(keys_by_id.values()), ttl_seconds)
+
     results: list[dict[str, Any]] = []
     missing_ids: list[str] = []
     for item_id in unique_ids:
-        cached = db.get_cached_json(cache_table, cache_key_fn(item_id), ttl_seconds)
+        cached = cached_map.get(keys_by_id[item_id])
         if cached is not None:
             results.extend(cached)
         else:
             missing_ids.append(item_id)
 
     if not missing_ids:
+        if progress_cb:
+            progress_cb(1, 1)
         return results
 
     base = AODP_SERVERS[server]
     batches = _chunk_item_ids(missing_ids, max_chars=max_chars)
-    sem = asyncio.Semaphore(4)
+    total_batches = len(batches)
+    done_batches = 0
+    sem = asyncio.Semaphore(max(1, concurrency))
+    if progress_cb:
+        progress_cb(0, total_batches)
 
     async def _run_batch(batch: list[str]) -> tuple[list[dict[str, Any]], Exception | None, bool]:
+        nonlocal done_batches
         encoded_items = ",".join(quote(x, safe="@") for x in batch)
         url = f"{base}/api/v2/stats/{endpoint_kind}/{encoded_items}.json"
         try:
             async with sem:
                 payload = await _get_json_with_retry(url, params=params, timeout=timeout)
+                if batch_delay_s > 0:
+                    await asyncio.sleep(batch_delay_s)
         except Exception as exc:
+            stale_keys = [keys_by_id[iid] for iid in batch]
+            stale_map = db.get_cached_json_bulk(cache_table, stale_keys, None)
             stale_rows: list[dict[str, Any]] = []
-            used_stale = False
-            for iid in batch:
-                stale = db.get_cached_json(cache_table, cache_key_fn(iid), None)
-                if stale is not None:
-                    stale_rows.extend(stale)
-                    used_stale = True
-            return stale_rows, exc, used_stale
+            for sk in stale_keys:
+                if sk in stale_map:
+                    stale_rows.extend(stale_map[sk])
+            done_batches += 1
+            if progress_cb:
+                progress_cb(done_batches, total_batches)
+            return stale_rows, exc, bool(stale_map)
 
         grouped: dict[str, list[dict[str, Any]]] = {x: [] for x in batch}
         for row in payload:
             iid = row.get("item_id")
-            if iid in grouped:
-                grouped[iid].append(row)
-        for iid, rows in grouped.items():
-            db.set_cached_json(cache_table, cache_key_fn(iid), rows, server=server)
+            if iid not in grouped:
+                continue
+            if endpoint_kind == "prices" and not (
+                row.get("sell_price_min")
+                or row.get("sell_price_max")
+                or row.get("buy_price_max")
+                or row.get("buy_price_min")
+            ):
+                continue
+            grouped[iid].append(row)
+        db.set_cached_json_bulk(
+            cache_table,
+            [(keys_by_id[iid], rows) for iid, rows in grouped.items()],
+            server=server,
+        )
+        done_batches += 1
+        if progress_cb:
+            progress_cb(done_batches, total_batches)
         return payload, None, False
 
     batch_outputs = await asyncio.gather(*(_run_batch(b) for b in batches))
@@ -471,6 +502,9 @@ async def fetch_aodp_prices(
     locations: list[str] | None = None,
     qualities: list[int] | None = None,
     ttl_seconds: int = 90,
+    concurrency: int = 4,
+    batch_delay_s: float = 0.0,
+    progress_cb: Any = None,
 ) -> list[dict[str, Any]]:
     """Consulta precios actuales en AODP usando caché SQLite y peticiones agrupadas con gzip."""
     srv = validate_server(server)
@@ -493,16 +527,22 @@ async def fetch_aodp_prices(
         max_chars=1800,
         timeout=12.0,
         raise_if_all_fail=True,
+        concurrency=concurrency,
+        batch_delay_s=batch_delay_s,
+        progress_cb=progress_cb,
     )
 
 
 async def _get_json_with_retry(url: str, params: dict[str, Any], timeout: float = 12.0) -> Any:
-    """Ejecuta GET JSON con un reintento automático breve si AODP responde HTTP 429."""
+    """Ejecuta GET JSON con reintentos automáticos breves si AODP responde HTTP 429."""
     client = get_http_client()
-    resp = await client.get(url, params=params, timeout=timeout)
-    if resp.status_code == 429:
-        await asyncio.sleep(0.8)
+    for wait_s in (0.8, 1.8):
         resp = await client.get(url, params=params, timeout=timeout)
+        if resp.status_code != 429:
+            resp.raise_for_status()
+            return resp.json()
+        await asyncio.sleep(wait_s)
+    resp = await client.get(url, params=params, timeout=timeout)
     resp.raise_for_status()
     return resp.json()
 

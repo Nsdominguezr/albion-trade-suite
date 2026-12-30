@@ -328,6 +328,50 @@ def set_cached_json(table: str, cache_key: str, payload: Any, server: str | None
             raise ValueError(f"Tabla de caché inválida: {table}")
 
 
+def get_cached_json_bulk(table: str, cache_keys: list[str], ttl_seconds: int | None) -> dict[str, Any]:
+    """Lee múltiples entradas de caché en lotes SQL reduciendo roundtrips a SQLite."""
+    if table not in {"price_cache", "history_cache", "generic_cache"}:
+        raise ValueError(f"Tabla de caché inválida: {table}")
+    if not cache_keys:
+        return {}
+    now = time.time()
+    found: dict[str, Any] = {}
+    with get_conn() as conn:
+        for idx in range(0, len(cache_keys), 500):
+            chunk = cache_keys[idx : idx + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"SELECT cache_key, payload_json, fetched_at FROM {table} WHERE cache_key IN ({placeholders})",
+                chunk,
+            ).fetchall()
+            for row in rows:
+                if ttl_seconds is not None and (now - float(row["fetched_at"])) > ttl_seconds:
+                    continue
+                found[str(row["cache_key"])] = json.loads(row["payload_json"])
+    return found
+
+
+def set_cached_json_bulk(table: str, items: list[tuple[str, Any]], server: str | None = None) -> None:
+    """Persiste múltiples entradas de caché en una sola transacción SQLite."""
+    if not items:
+        return
+    now = time.time()
+    with get_conn() as conn:
+        if table in {"price_cache", "history_cache"}:
+            srv = server or "west"
+            conn.executemany(
+                f"INSERT OR REPLACE INTO {table} (cache_key, server, payload_json, fetched_at) VALUES (?, ?, ?, ?)",
+                [(ck, srv, json.dumps(payload), now) for ck, payload in items],
+            )
+        elif table == "generic_cache":
+            conn.executemany(
+                "INSERT OR REPLACE INTO generic_cache (cache_key, payload_json, fetched_at) VALUES (?, ?, ?)",
+                [(ck, json.dumps(payload), now) for ck, payload in items],
+            )
+        else:
+            raise ValueError(f"Tabla de caché inválida: {table}")
+
+
 def save_gold_points(server: str, points: list[dict[str, Any]]) -> None:
     """Persiste puntos de cotización de oro en SQLite para conservar histórico local."""
     rows = [
@@ -715,6 +759,45 @@ def _query_arb_category(
     return merged[:limit]
 
 
+def get_all_gear_candidates(
+    category: str = "all",
+    tier: int | None = None,
+) -> list[dict[str, Any]]:
+    """Devuelve el 100% del equipo crafteable T4-T8 (.0-.3) para snapshot completo o filtro específico."""
+    cats = _ARB_CAT_MAP.get(category, _ARB_CAT_MAP["all"])
+    cat_placeholders = ",".join("?" for _ in cats)
+    tier_sql = "AND r.tier = ?" if tier is not None else "AND r.tier BETWEEN 4 AND 8"
+    params: list[Any] = list(cats)
+    if tier is not None:
+        params.append(int(tier))
+    with get_conn() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT
+                r.output_id AS unique_name,
+                r.family_key,
+                r.tier,
+                r.enchant,
+                r.weight,
+                c.name_es,
+                c.name_en,
+                c.category
+            FROM crafting_recipes r
+            JOIN items_catalog c ON c.unique_name = r.output_id
+            WHERE c.category IN ({cat_placeholders})
+              {tier_sql}
+              AND r.enchant <= 3
+              AND r.output_id NOT LIKE '%TOOL%'
+              AND r.output_id NOT LIKE '%CRYSTAL%'
+              AND r.output_id NOT LIKE '%INSIGHT%'
+              AND r.output_id NOT LIKE '%GATHERER%'
+            ORDER BY r.tier DESC, r.enchant ASC, r.output_id ASC
+            """,
+            params,
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def get_arbitrage_candidates(
     category: str = "all",
     tier: int | None = None,
@@ -723,8 +806,11 @@ def get_arbitrage_candidates(
     deep_scan: bool = False,
 ) -> list[dict[str, Any]]:
     """Devuelve candidatos de equipo desde SQLite adaptados al capital, categoría y Tier."""
+    # Si hay Tier específico, categoría pequeña (bolsas/capas) o categoría única con escaneo profundo, cubrir el 100%
+    if tier is not None or category == "bags" or (category != "all" and deep_scan):
+        return get_all_gear_candidates(category=category, tier=tier)
     cats = _ARB_CAT_MAP.get(category, _ARB_CAT_MAP["all"])
-    eff_limit = max(limit, 1500) if deep_scan else limit
+    eff_limit = max(limit, 2000) if deep_scan else limit
     if len(cats) == 1:
         return _query_arb_category(cats[0], tier, eff_limit, budget=budget, deep_scan=deep_scan)
     per_cat = max(12, eff_limit // len(cats))
@@ -732,6 +818,7 @@ def get_arbitrage_candidates(
     for cat_name in cats:
         merged.extend(_query_arb_category(cat_name, tier, per_cat, budget=budget, deep_scan=deep_scan))
     return merged[:eff_limit]
+
 
 
 
