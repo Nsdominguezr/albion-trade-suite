@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 import math
+import time
 from typing import Any
 
 from app import clients, db
@@ -398,6 +400,113 @@ def _freshness_info(age_min: int) -> tuple[str, str]:
     return "stale", "Antiguo"
 
 
+SNAPSHOT_TTL_SECONDS = 900
+_SNAPSHOT_JOBS: dict[str, dict[str, Any]] = {}
+_SNAPSHOT_TASKS: dict[str, asyncio.Task[None]] = {}
+
+
+def get_arbitrage_snapshot_status(server: str = "west") -> dict[str, Any]:
+    """Devuelve el estado actual del snapshot completo (5,601 ítems) para el servidor."""
+    srv = clients.validate_server(server)
+    job = _SNAPSHOT_JOBS.get(srv)
+    saved = db.get_cached_json("generic_cache", f"arb_snapshot:{srv}", SNAPSHOT_TTL_SECONDS)
+    running = bool(job and job.get("running"))
+    done_batches = int(job.get("done_batches", 0)) if job else (int(saved.get("total_batches", 0)) if saved else 0)
+    total_batches = int(job.get("total_batches", 0)) if job else (int(saved.get("total_batches", 0)) if saved else 0)
+    total_items = int(job.get("total_items", 0)) if job else (int(saved.get("total_items", 0)) if saved else 0)
+    pct = round((done_batches / total_batches) * 100) if total_batches > 0 else (100 if saved else 0)
+    return {
+        "server": srv,
+        "active": bool(saved),
+        "running": running,
+        "done_batches": done_batches,
+        "total_batches": total_batches,
+        "total_items": total_items,
+        "pct": pct,
+        "updated_at": saved.get("updated_at") if saved else None,
+        "age_seconds": max(0, int(time.time() - float(saved["fetched_at"]))) if saved else None,
+        "ttl_seconds": SNAPSHOT_TTL_SECONDS,
+        "error": job.get("error") if job else None,
+    }
+
+
+async def _run_arbitrage_snapshot(srv: str) -> None:
+    """Descarga en tandas controladas todo el equipo T4-T8 (.0-.3) hacia price_cache."""
+    candidates = db.get_all_gear_candidates(category="all", tier=None)
+    item_ids = [c["unique_name"] for c in candidates]
+    if not item_ids:
+        _SNAPSHOT_JOBS[srv] = {
+            "running": False,
+            "done_batches": 0,
+            "total_batches": 0,
+            "total_items": 0,
+            "error": "No hay recetas indexadas en el catálogo local.",
+        }
+        return
+
+    est_batches = len(clients._chunk_item_ids(item_ids, max_chars=1800))
+    _SNAPSHOT_JOBS[srv] = {
+        "running": True,
+        "done_batches": 0,
+        "total_batches": est_batches,
+        "total_items": len(item_ids),
+        "error": None,
+    }
+
+    def _on_progress(done: int, total: int) -> None:
+        job = _SNAPSHOT_JOBS.get(srv)
+        if job is not None:
+            job["done_batches"] = done
+            job["total_batches"] = total
+
+    try:
+        await clients.fetch_aodp_prices(
+            srv,
+            item_ids,
+            locations=CITIES,
+            qualities=[1, 2, 3, 4],
+            ttl_seconds=SNAPSHOT_TTL_SECONDS,
+            concurrency=3,
+            batch_delay_s=0.08,
+            progress_cb=_on_progress,
+        )
+        final_batches = _SNAPSHOT_JOBS[srv]["total_batches"]
+        db.set_cached_json(
+            "generic_cache",
+            f"arb_snapshot:{srv}",
+            {
+                "fetched_at": time.time(),
+                "updated_at": datetime.now(timezone.utc).strftime("%H:%M:%S UTC"),
+                "total_items": len(item_ids),
+                "total_batches": final_batches,
+            },
+            server=srv,
+        )
+        _SNAPSHOT_JOBS[srv]["running"] = False
+        _SNAPSHOT_JOBS[srv]["done_batches"] = final_batches
+    except Exception as exc:
+        _SNAPSHOT_JOBS[srv]["running"] = False
+        _SNAPSHOT_JOBS[srv]["error"] = str(exc)
+
+
+async def start_arbitrage_snapshot(server: str = "west") -> dict[str, Any]:
+    """Inicia el snapshot completo en segundo plano si no hay uno corriendo para ese servidor."""
+    srv = clients.validate_server(server)
+    existing = _SNAPSHOT_TASKS.get(srv)
+    if existing and not existing.done():
+        return get_arbitrage_snapshot_status(srv)
+    _SNAPSHOT_JOBS[srv] = {
+        "running": True,
+        "done_batches": 0,
+        "total_batches": 0,
+        "total_items": 0,
+        "error": None,
+    }
+    _SNAPSHOT_TASKS[srv] = asyncio.create_task(_run_arbitrage_snapshot(srv))
+    await asyncio.sleep(0)
+    return get_arbitrage_snapshot_status(srv)
+
+
 async def scan_arbitrage(
     server: str = "west",
     premium: bool = True,
@@ -416,14 +525,22 @@ async def scan_arbitrage(
     srv = clients.validate_server(server)
     budget = max(10_000, int(budget or 2_000_000))
 
-    cand_limit = 1500 if deep_scan else 450
-    db_candidates = db.get_arbitrage_candidates(
-        category=category,
-        tier=tier_filter,
-        limit=cand_limit,
-        budget=budget,
-        deep_scan=deep_scan,
-    )
+    snapshot_meta = db.get_cached_json("generic_cache", f"arb_snapshot:{srv}", SNAPSHOT_TTL_SECONDS)
+    snapshot_active = snapshot_meta is not None
+    if snapshot_active:
+        db_candidates = db.get_all_gear_candidates(category=category, tier=tier_filter)
+        price_ttl = SNAPSHOT_TTL_SECONDS
+    else:
+        cand_limit = 2000 if deep_scan else 450
+        db_candidates = db.get_arbitrage_candidates(
+            category=category,
+            tier=tier_filter,
+            limit=cand_limit,
+            budget=budget,
+            deep_scan=deep_scan,
+        )
+        price_ttl = 300 if deep_scan else 120
+
     item_map: dict[str, dict[str, Any]] = {}
     if db_candidates:
         for row in db_candidates:
@@ -468,7 +585,7 @@ async def scan_arbitrage(
         list(item_map.keys()),
         locations=CITIES,
         qualities=scan_qualities,
-        ttl_seconds=300 if deep_scan else 120,
+        ttl_seconds=price_ttl,
     )
 
     grouped: dict[str, list[dict[str, Any]]] = {k: [] for k in item_map}
@@ -659,11 +776,21 @@ async def scan_arbitrage(
     if not affordable_ops:
         return []
 
-    affordable_ops.sort(
-        key=lambda o: min(max(1, budget // max(1, o["buy_price"])), 40) * o["net_profit"],
+    by_unit = sorted(affordable_ops, key=lambda o: o["net_profit"], reverse=True)
+    by_batch = sorted(
+        affordable_ops,
+        key=lambda o: min(max(1, budget // max(1, o["buy_price"])), 20) * o["net_profit"],
         reverse=True,
     )
-    top_slice = affordable_ops[:90]
+    top_slice: list[dict[str, Any]] = []
+    seen_routes: set[tuple[str, int, str, str]] = set()
+    for lst in (by_unit[:100], by_batch[:100]):
+        for o in lst:
+            rk = (o["unique_name"], o["quality"], o["buy_city"], o["sell_city"])
+            if rk not in seen_routes:
+                seen_routes.add(rk)
+                top_slice.append(o)
+    top_slice = top_slice[:180]
     top_ids = list(dict.fromkeys([o["unique_name"] for o in top_slice]))
     dest_locs = list(dict.fromkeys([o["sell_city"] for o in top_slice]))
 

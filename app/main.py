@@ -216,6 +216,7 @@ async def get_arbitrage(
             reliable_only=reliable_only,
             deep_scan=deep_scan,
         )
+        snapshot = services.get_arbitrage_snapshot_status(server)
         return {
             "server": clients.validate_server(server),
             "premium": premium,
@@ -223,10 +224,29 @@ async def get_arbitrage(
             "category": category,
             "buy_mode": buy_mode,
             "deep_scan": deep_scan,
+            "snapshot": snapshot,
             "results": items,
         }
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Error consultando arbitraje en AODP: {exc}") from exc
+
+
+@app.post("/api/arbitrage/snapshot")
+async def start_arbitrage_snapshot(server: str = "west"):
+    """Inicia en segundo plano el escaneo completo de todo el equipo T4-T8 (5,601 ítems)."""
+    try:
+        return await services.start_arbitrage_snapshot(server=server)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/arbitrage/snapshot/status")
+async def arbitrage_snapshot_status(server: str = "west"):
+    """Devuelve progreso y vigencia del snapshot completo de arbitraje."""
+    try:
+        return services.get_arbitrage_snapshot_status(server=server)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/crafting/recipes")
