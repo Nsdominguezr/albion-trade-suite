@@ -561,6 +561,78 @@ def test_bm_order_t8_q4_and_cushion(isolated_db, monkeypatch: pytest.MonkeyPatch
         assert payload["results"][0]["sell_kind"] == "bm_order"
 
 
+def test_full_catalog_snapshot_and_bulk_cache(isolated_db, monkeypatch: pytest.MonkeyPatch):
+    """Valida caché SQLite masiva, snapshot completo en segundo plano y lectura sin re-consultar precios."""
+    import json
+    from datetime import datetime, timezone
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    services._SNAPSHOT_JOBS.clear()
+    services._SNAPSHOT_TASKS.clear()
+
+    db.set_cached_json_bulk(
+        "price_cache",
+        [("k1", [{"p": 100}]), ("k2", [{"p": 200}])],
+        server="west",
+    )
+    bulk = db.get_cached_json_bulk("price_cache", ["k1", "k2", "k_missing"], ttl_seconds=60)
+    assert bulk == {"k1": [{"p": 100}], "k2": [{"p": 200}]}
+
+    db.upsert_items_bulk([
+        ("T8_SHOES_PLATE_UNDEAD@1", "SHOES_PLATE_UNDEAD", 8, 1, "Botas de guardatumbas del anciano", "Elder's Graveguard Boots", "Armaduras", "", ""),
+    ])
+    db.upsert_recipes_bulk([
+        ("T8_SHOES_PLATE_UNDEAD@1", "SHOES_PLATE_UNDEAD", 8, 1, 1, 900, "plate", 4.5, 256, json.dumps([{"item_id": "T8_METALBAR_LEVEL1@1", "qty": 8, "returnable": True}])),
+    ])
+    all_gear = db.get_all_gear_candidates(category="armor", tier=8)
+    assert any(x["unique_name"] == "T8_SHOES_PLATE_UNDEAD@1" for x in all_gear)
+
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    fetch_calls = {"prices": 0}
+
+    async def fake_aodp_get(url: str, params: dict, timeout: float = 12.0):
+        if "/prices/" in url:
+            fetch_calls["prices"] += 1
+            return [
+                {"item_id": "T8_SHOES_PLATE_UNDEAD@1", "city": "Thetford", "quality": 1, "sell_price_min": 378896, "sell_price_min_date": now_iso, "buy_price_max": 0, "buy_price_max_date": now_iso},
+                {"item_id": "T8_SHOES_PLATE_UNDEAD@1", "city": "Black Market", "quality": 1, "sell_price_min": 674977, "sell_price_min_date": now_iso, "buy_price_max": 500000, "buy_price_max_date": now_iso},
+            ]
+        return [
+            {"item_id": "T8_SHOES_PLATE_UNDEAD@1", "quality": 1, "location": "Black Market", "data": [{"item_count": 35, "avg_price": 650000, "timestamp": now_iso}]},
+        ]
+
+    async def noop_catalog(force: bool = False):
+        return {"status": "cached", "count": db.count_catalog_items()}
+
+    monkeypatch.setattr(clients, "_get_json_with_retry", fake_aodp_get)
+    monkeypatch.setattr(clients, "ensure_catalog_loaded", noop_catalog)
+
+    with TestClient(app) as client:
+        r_start = client.post("/api/arbitrage/snapshot", params={"server": "west"})
+        assert r_start.status_code == 200
+        # Esperamos brevemente a que termine la tarea en background en TestClient
+        import time
+        for _ in range(30):
+            st = client.get("/api/arbitrage/snapshot/status", params={"server": "west"}).json()
+            if not st["running"]:
+                break
+            time.sleep(0.05)
+        assert st["active"] is True
+        assert st["total_items"] >= 1
+        calls_after_snapshot = fetch_calls["prices"]
+        assert calls_after_snapshot >= 1
+
+        # Consultar /api/arbitrage con snapshot activo NO debe volver a consultar precios a AODP
+        r_arb = client.get("/api/arbitrage", params={"server": "west", "strategy": "bm_order", "budget": 2000000})
+        assert r_arb.status_code == 200
+        body = r_arb.json()
+        assert body["snapshot"]["active"] is True
+        assert fetch_calls["prices"] == calls_after_snapshot
+        assert any(r["unique_name"] == "T8_SHOES_PLATE_UNDEAD@1" for r in body["results"])
+
+
+
 
 
 
