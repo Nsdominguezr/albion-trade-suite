@@ -218,6 +218,7 @@ Una vez levantado el servidor, FastAPI expone documentación interactiva Swagger
 | `GET` | `/api/search?q={texto}&limit=20` | Busca familias de objetos en `ES-ES` y `EN-US`. |
 | `GET` | `/api/item/{family_key}` | Parámetros `tier`, `enchant`, `quality` (`1..5`), `server` (`west`/`europe`/`east`). |
 | `GET` | `/api/arbitrage` | Parámetros `server`, `premium`, `tier`, `max_age` (`720` = 12h por defecto en UI), `strategy` (`bm_instant`/`bm_order`/`caerleon_sell`/`royal_to_royal`/`all`), `category`, `buy_mode` (`direct`/`buy_order`), `budget`, `min_vol`, `reliable_only` y `deep_scan`. |
+| `POST` / `GET` | `/api/arbitrage/snapshot` · `/snapshot/status` | Lanza en segundo plano el **Snapshot completo** (`5,601` ítems T4–T8) hacia caché SQLite (`15 min`) y reporta progreso. |
 | `GET` / `POST` | `/api/crafting/recipes` · `/search` · `/variants/{family_key}` · `/calculate` | Lista destacadas, busca entre miles de recetas oficiales (`items.json`), consulta variantes y calcula margen en vivo (`rrr_pct`, `station_fee_per_100`, diarios). |
 | `GET` / `POST` | `/api/mounts/recipes` · `/search` · `/calculate` | Lista atajos, busca cualquier montura crafteable y calcula rentabilidad (`flow`: `full` o `saddler`, `use_focus`, `qty`). |
 | `GET` | `/api/gold?server=west&count=48` | Histórico del oro con respaldo en SQLite. |
@@ -228,14 +229,14 @@ Una vez levantado el servidor, FastAPI expone documentación interactiva Swagger
 
 ## Pruebas automatizadas
 
-Las pruebas usan un directorio temporal aislado (`ALBION_DATA_DIR`) y *mocks* de red para ejecutarse de forma determinista y sin consumir cuota de las APIs externas (`11 passed`):
+Las pruebas usan un directorio temporal aislado (`ALBION_DATA_DIR`) y *mocks* de red para ejecutarse de forma determinista y sin consumir cuota de las APIs externas (`12 passed`):
 
 ```bash
 # Con el entorno virtual activado:
 pytest -v
 ```
 
-Cubren parseo de `UniqueName`, búsqueda bilingüe `ES-ES` + `EN-US`, tasas de impuestos (incluyendo exención de *setup fee* en Black Market), extracción dinámica y cálculo de recetas de crafteo y monturas, **Arbitraje v2** (misma calidad estricta `Q1–Q4`, modo `bm_order` con T8 y margen de aguante, demanda 7d, detección de precios trampa, adaptación por capital y orden de compra), CRUD de watchlist, rutas HTTP de FastAPI y el comportamiento ante caída de Gameinfo.
+Cubren parseo de `UniqueName`, búsqueda bilingüe `ES-ES` + `EN-US`, tasas de impuestos (incluyendo exención de *setup fee* en `bm_instant` y `2.5%` en `bm_order`), caché SQLite masiva, **Snapshot completo** en segundo plano, extracción dinámica y cálculo de recetas de crafteo y monturas, **Arbitraje v2**, CRUD de watchlist, rutas HTTP de FastAPI y el comportamiento ante caída de Gameinfo.
 
 ---
 

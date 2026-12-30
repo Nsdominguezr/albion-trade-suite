@@ -206,6 +206,7 @@ Interactive Swagger docs are available at **`http://127.0.0.1:8000/docs`** while
 | `GET` | `/api/search?q={text}&limit=20` | Searches item families across `ES-ES` and `EN-US`. |
 | `GET` | `/api/item/{family_key}` | Params: `tier`, `enchant`, `quality` (`1..5`), `server` (`west`/`europe`/`east`). |
 | `GET` | `/api/arbitrage` | Params: `server`, `premium`, `tier`, `max_age` (`720` = 12h default in UI), `strategy` (`bm_instant`/`bm_order`/`caerleon_sell`/`royal_to_royal`/`all`), `category`, `buy_mode` (`direct`/`buy_order`), `budget`, `min_vol`, `reliable_only`, and `deep_scan`. |
+| `POST` / `GET` | `/api/arbitrage/snapshot` · `/snapshot/status` | Triggers background **Full Catalog Snapshot** (`5,601` T4–T8 gear items) into SQLite cache (`15 min` TTL) and reports live progress. |
 | `GET` / `POST` | `/api/crafting/recipes` · `/search` · `/variants/{family_key}` · `/calculate` | Lists featured recipes, searches thousands of official `items.json` recipes, fetches variants, and computes live margins (`rrr_pct`, `station_fee_per_100`, journals). |
 | `GET` / `POST` | `/api/mounts/recipes` · `/search` · `/calculate` | Lists mount shortcuts, searches any craftable mount, and computes profit (`flow`: `full` or `saddler`, `use_focus`, `qty`). |
 | `GET` | `/api/gold?server=west&count=48` | Gold exchange history backed by local SQLite. |
@@ -216,13 +217,13 @@ Interactive Swagger docs are available at **`http://127.0.0.1:8000/docs`** while
 
 ## Automated Tests
 
-Tests run deterministically offline using an isolated temporary directory (`ALBION_DATA_DIR`) and HTTP mocks (`11 passed`):
+Tests run deterministically offline using an isolated temporary directory (`ALBION_DATA_DIR`) and HTTP mocks (`12 passed`):
 
 ```bash
 pytest -v
 ```
 
-They cover `UniqueName` parsing, bilingual `ES-ES` + `EN-US` search, tax calculations (including Black Market setup-fee exemption), dynamic crafting and mount recipe extraction/math, **Arbitrage v2** (strict `Q1–Q4` quality matching, `bm_order` T8/cushion math, 7d daily demand, price-trap flagging, budget tier/batch adaptation, buy orders), watchlist CRUD, FastAPI routes, and Gameinfo outage fallback.
+They cover `UniqueName` parsing, bilingual `ES-ES` + `EN-US` search, tax calculations (including Black Market instant vs `2.5%` sell-order setup fee), bulk SQLite caching, background **Full Snapshot**, dynamic crafting and mount recipe extraction/math, **Arbitrage v2**, watchlist CRUD, FastAPI routes, and Gameinfo outage fallback.
 
 ---
 
