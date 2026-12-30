@@ -400,7 +400,16 @@
             <button type="button" data-arbtier="7" class="arb-tier-btn px-2.5 py-1 rounded-lg">T7</button>
             <button type="button" data-arbtier="8" class="arb-tier-btn px-2.5 py-1 rounded-lg">T8</button>
           </div>
-          <span id="arbCountBadge" class="font-mono text-brass">Escaneando...</span>
+          <div class="flex flex-wrap items-center gap-2">
+            <button id="arbSnapshotBtn" type="button" class="neo-pill px-2.5 py-1 rounded-lg text-[11px] font-semibold text-brass hover:brightness-110 transition">
+              Snapshot Completo (5.601 ítems)
+            </button>
+            <span id="arbSnapshotBadge" class="text-[10px] font-mono text-muted">Sin snapshot</span>
+            <span id="arbCountBadge" class="font-mono text-brass">Escaneando...</span>
+          </div>
+        </div>
+        <div id="arbSnapshotProgressWrap" class="hidden w-full h-1.5 rounded-full bg-[#090d12] overflow-hidden border border-white/5">
+          <div id="arbSnapshotProgressBar" class="h-full rounded-full transition-all duration-300" style="width:0%;background:linear-gradient(90deg,#c9a66b,#52b788);"></div>
         </div>
       </div>
 
@@ -715,6 +724,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=10"></script>
+  <script src="/static/app.js?v=11"></script>
 </body>
 </html>

@@ -335,6 +335,74 @@ function formatAgeShort(min) {
   return m ? `${h}h ${m}m` : `${h}h`;
 }
 
+let arbSnapshotTimer = null;
+
+function updateSnapshotUI(snap) {
+  const btn = document.getElementById("arbSnapshotBtn");
+  const badge = document.getElementById("arbSnapshotBadge");
+  const wrap = document.getElementById("arbSnapshotProgressWrap");
+  const bar = document.getElementById("arbSnapshotProgressBar");
+  if (!btn || !badge || !wrap || !bar || !snap) return;
+
+  if (snap.running) {
+    btn.disabled = true;
+    btn.textContent = `Escaneando ${snap.done_batches}/${snap.total_batches || 71}...`;
+    badge.textContent = `${snap.pct || 0}% (${fmt(snap.total_items || 5601)} ítems)`;
+    badge.className = "text-[10px] font-mono text-brass";
+    wrap.classList.remove("hidden");
+    bar.style.width = `${Math.max(4, snap.pct || 0)}%`;
+  } else {
+    btn.disabled = false;
+    wrap.classList.add("hidden");
+    if (snap.error) {
+      btn.textContent = "Reintentar Snapshot Completo";
+      badge.textContent = "Error snapshot";
+      badge.className = "text-[10px] font-mono text-terracotta";
+    } else if (snap.active) {
+      const mins = Math.floor((snap.age_seconds || 0) / 60);
+      btn.textContent = "Actualizar Snapshot";
+      badge.textContent = `Snapshot ${fmt(snap.total_items)} ítems · hace ${mins}m`;
+      badge.className = "text-[10px] font-mono text-sage";
+    } else {
+      btn.textContent = "Snapshot Completo (5.601 ítems)";
+      badge.textContent = "Sin snapshot activo";
+      badge.className = "text-[10px] font-mono text-muted";
+    }
+  }
+}
+
+async function pollSnapshotUntilDone() {
+  clearTimeout(arbSnapshotTimer);
+  try {
+    const snap = await apiGet(`/api/arbitrage/snapshot/status?server=${encodeURIComponent(state.server)}`);
+    updateSnapshotUI(snap);
+    if (snap.running) {
+      arbSnapshotTimer = setTimeout(pollSnapshotUntilDone, 450);
+    } else if (snap.active && !snap.error) {
+      showNotice(`Snapshot completo listo (${fmt(snap.total_items)} ítems T4–T8 cacheados por 15 min).`, "ok");
+      loadArbitrage();
+    } else if (snap.error) {
+      showNotice(`Error durante el snapshot en AODP: ${snap.error}`, "error");
+    }
+  } catch (err) {
+    showNotice(`No se pudo consultar progreso del snapshot: ${err.message}`, "error");
+  }
+}
+
+async function triggerArbitrageSnapshot() {
+  try {
+    const snap = await apiPost(`/api/arbitrage/snapshot?server=${encodeURIComponent(state.server)}`, {});
+    updateSnapshotUI(snap);
+    if (snap.running) {
+      pollSnapshotUntilDone();
+    } else if (snap.active) {
+      loadArbitrage();
+    }
+  } catch (err) {
+    showNotice(`No se pudo iniciar el snapshot completo: ${err.message}`, "error");
+  }
+}
+
 async function loadArbitrage() {
   document.querySelectorAll(".arb-tier-btn").forEach((b) => {
     const active = b.dataset.arbtier === state.arbTier;
@@ -375,10 +443,17 @@ async function loadArbitrage() {
   if (state.arbTier !== "all") params.set("tier", state.arbTier);
 
   document.getElementById("arbCountBadge").textContent = deepScan
-    ? "Escaneando catálogo completo en AODP..."
+    ? "Escaneando catálogo en AODP..."
     : "Escaneando AODP...";
   try {
     const data = await apiGet(`/api/arbitrage?${params}`);
+    if (data.snapshot) {
+      updateSnapshotUI(data.snapshot);
+      if (data.snapshot.running) {
+        clearTimeout(arbSnapshotTimer);
+        arbSnapshotTimer = setTimeout(pollSnapshotUntilDone, 500);
+      }
+    }
     state.arbResults = data.results || [];
     state.arbExpandedGroups.clear();
     if (!state.arbResults.some((r) => `${r.unique_name}:${r.quality}` === state.arbSelectedKey)) {
@@ -1333,6 +1408,7 @@ document.getElementById("arbBuyModeBtn").addEventListener("click", () => {
   document.getElementById(id)?.addEventListener("change", loadArbitrage);
 });
 document.getElementById("arbSortMode")?.addEventListener("change", renderArbitrageView);
+document.getElementById("arbSnapshotBtn")?.addEventListener("click", triggerArbitrageSnapshot);
 let arbBudgetTimer = null;
 document.getElementById("arbBudget").addEventListener("input", () => {
   clearTimeout(arbBudgetTimer);
