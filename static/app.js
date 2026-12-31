@@ -521,17 +521,29 @@ function renderArbitrageView() {
         : "text-terracotta";
 
     const isOrderMode = op.sell_kind === "bm_order";
+    const isBmInstant = op.sell_kind === "bm_instant";
     const profitMain = `+${fmt(op.net_profit)} s/u`;
     const batchLine = `Lote ${op.recommended_qty}× (~${fmt(op.trip_profit)} s) · +${op.roi_pct}%`;
     const sellVerb = isOrderMode ? "Publicar" : "Vender";
+    const sellDestLabel = isOrderMode
+      ? "Orden BM"
+      : isBmInstant
+        ? "Venta ya BM"
+        : op.sell_city;
     const sellAgeBadge = op.sell_city === "Black Market"
       ? `BM ${formatAgeShort(op.sell_age_min)}`
       : `${op.sell_city} ${formatAgeShort(op.sell_age_min)}`;
+    const histRef = op.hist_avg_price > 0 ? `Media 7d: ${fmt(op.hist_avg_price)} s` : "Sin media 7d";
+    const bmAltRef = isOrderMode
+      ? `Vender ahora BM: ${op.alt_sell_bm ? fmt(op.alt_sell_bm) + " s" : "Sin orden"}`
+      : isBmInstant
+        ? `Orden mín. BM: ${op.alt_sell_bm_order ? fmt(op.alt_sell_bm_order) + " s" : "Sin orden"}`
+        : `Aguanta ~${Math.round(op.cushion_pct || 0)}%`;
 
     const extraQualHtml = others.length ? `
       <div class="mt-2 pt-2 border-t border-white/5">
         <button type="button" data-arb-toggle="${gKey}" class="text-[11px] text-brass hover:underline font-medium">
-          +${others.length} calidad(es) más rentables · ${isExpanded ? "ocultar" : "toca para ver"}
+          +${others.length} calidad(es) más · ${isExpanded ? "ocultar" : "ver"}
         </button>
         ${isExpanded ? `
           <div class="mt-1.5 flex flex-wrap gap-1.5">
@@ -539,7 +551,7 @@ function renderArbitrageView() {
               const vKey = `${v.unique_name}:${v.quality}`;
               const vSel = vKey === state.arbSelectedKey;
               return `<button type="button" data-arb="${vKey}" class="px-2 py-1 rounded-lg text-[10px] font-mono border transition ${vSel ? "neo-pill text-brass border-[#c9a66b]/60" : "neo-well text-muted hover:text-white border-white/10"}">
-                ${v.quality_label} · +${fmt(v.net_profit)} s/u · Aguanta ~${Math.round(v.cushion_pct || 0)}%
+                ${v.quality_label} · +${fmt(v.net_profit)} s/u · ${v.daily_vol}/día
               </button>`;
             }).join("")}
           </div>
@@ -561,15 +573,17 @@ function renderArbitrageView() {
                   <span class="px-2 py-0.5 rounded-full border text-[10px] font-mono ${trustCls}">${op.trust_label} · ${op.daily_vol}/día</span>
                 </div>
                 <div class="text-[11px] text-muted mt-1 flex flex-wrap items-center gap-1.5">
-                  <span class="${freshCls} font-medium">${op.freshness_label || ""}</span>
-                  <span>· Aguanta ~${Math.round(op.cushion_pct || 0)}%</span>
-                  <span>· ${sellAgeBadge}</span>
-                  <span>· Ciudad ${formatAgeShort(op.buy_age_min)}</span>
-                </div>
-                <div class="text-[11px] text-muted mt-0.5 flex flex-wrap items-center gap-1.5">
-                  <span><strong class="text-steel font-medium">${op.buy_city}</strong> (${fmt(op.buy_price)} s)</span>
+                  <span><strong class="text-steel font-medium">${op.buy_city}</strong> ${fmt(op.buy_price)} s</span>
                   <span>→</span>
-                  <span><strong class="text-brass font-medium">${op.sell_city}</strong> (${fmt(op.sell_price)} s)</span>
+                  <span><strong class="text-brass font-medium">${sellDestLabel}</strong> ${fmt(op.sell_price)} s</span>
+                </div>
+                <div class="text-[10px] text-muted mt-0.5 flex flex-wrap items-center gap-1.5">
+                  <span>${histRef}</span>
+                  <span>·</span>
+                  <span>${bmAltRef}</span>
+                  <span>·</span>
+                  <span class="${freshCls} font-medium">${sellAgeBadge}</span>
+                  <span>· Ciudad ${formatAgeShort(op.buy_age_min)}</span>
                 </div>
               </div>
             </div>
@@ -638,11 +652,29 @@ function renderArbitrageView() {
   document.getElementById("arbPlanSellCity").textContent = active.sell_city;
   document.getElementById("arbSellTargetLbl").textContent =
     active.sell_kind === "bm_order"
-      ? "BM Publicar (-1s):"
+      ? "Publicar orden (-1s):"
       : active.sell_city === "Black Market"
-        ? "BM Compra Ya:"
-        : "Sell Order:";
+        ? "Vender ahora (NPC):"
+        : "Orden de venta:";
   document.getElementById("arbSellTargetVal").textContent = `${fmt(active.sell_price)} s`;
+
+  const altRow = document.getElementById("arbSellAltRow");
+  const altLbl = document.getElementById("arbSellAltLbl");
+  const altVal = document.getElementById("arbSellAltVal");
+  if (altRow && altLbl && altVal) {
+    if (active.sell_kind === "bm_order") {
+      altRow.classList.remove("hidden");
+      altLbl.textContent = "Vender ahora (NPC):";
+      altVal.textContent = active.alt_sell_bm ? `${fmt(active.alt_sell_bm)} s` : "Sin orden";
+    } else if (active.sell_kind === "bm_instant") {
+      altRow.classList.remove("hidden");
+      altLbl.textContent = "Orden venta mín.:";
+      altVal.textContent = active.alt_sell_bm_order ? `${fmt(active.alt_sell_bm_order)} s` : "Sin orden";
+    } else {
+      altRow.classList.add("hidden");
+    }
+  }
+
   document.getElementById("arbHistAvgVal").textContent = active.hist_avg_price > 0 ? `${fmt(active.hist_avg_price)} s` : "Sin datos 7d";
   const histProfitEl = document.getElementById("arbHistProfitVal");
   if (histProfitEl) {
@@ -657,7 +689,7 @@ function renderArbitrageView() {
   }
   const cushionEl = document.getElementById("arbCushionVal");
   if (cushionEl) {
-    cushionEl.textContent = `~${active.cushion_pct ?? 0}% (mín. ${fmt(active.break_even_sell)} s)`;
+    cushionEl.textContent = `${fmt(active.break_even_sell)} s (~${active.cushion_pct ?? 0}%)`;
   }
 
   document.getElementById("arbBatchSummary").textContent = `${active.recommended_qty} uds → +${fmt(active.trip_profit)} s`;

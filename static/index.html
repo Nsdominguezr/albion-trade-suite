@@ -360,41 +360,38 @@
           </div>
         </div>
 
-        <div class="grid grid-cols-1 md:grid-cols-5 gap-2.5 text-xs items-center">
-          <div class="neo-well rounded-xl px-3 py-2 flex items-center justify-between gap-2">
-            <div>
-              <div class="text-muted text-[11px]">Tu Capital (silver):</div>
-              <div class="text-[10px] text-muted">Cambia Tiers y lotes según tu plata</div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs items-center">
+          <div class="neo-well rounded-xl px-3.5 py-2 flex items-center justify-between gap-3">
+            <div class="min-w-0">
+              <div class="text-steel font-medium text-[11px]">Tu Capital (silver)</div>
+              <div class="text-[10px] text-muted">Ajusta Tiers y tamaño de lote</div>
             </div>
-            <input id="arbBudget" type="number" min="50000" step="100000" value="2000000" class="w-28 bg-[#141a23] border border-[#263040] rounded-lg px-2 py-1 text-right font-mono tabular-nums" />
+            <input id="arbBudget" type="number" min="50000" step="100000" value="2000000" class="w-32 bg-[#141a23] border border-[#263040] rounded-lg px-2.5 py-1 text-right font-mono tabular-nums shrink-0" />
           </div>
-          <div class="neo-well rounded-xl px-3 py-2 flex items-center justify-between gap-2">
-            <div>
-              <div class="text-muted text-[11px]">Cómo compras:</div>
-              <div class="text-[10px] text-muted">Directo vs Orden (+2.5%)</div>
+          <div class="neo-well rounded-xl px-3.5 py-2 flex items-center justify-between gap-3">
+            <div class="min-w-0">
+              <div class="text-steel font-medium text-[11px]">Cómo compras en ciudad</div>
+              <div class="text-[10px] text-muted">Directo vs Orden (+2.5% setup)</div>
             </div>
-            <button id="arbBuyModeBtn" type="button" class="neo-pill px-2.5 py-1 rounded-lg text-[11px] font-medium text-steel">Comprar ya</button>
+            <button id="arbBuyModeBtn" type="button" class="neo-pill px-3 py-1 rounded-lg text-[11px] font-medium text-steel whitespace-nowrap shrink-0">Comprar ya</button>
           </div>
-          <label class="neo-well rounded-xl px-3 py-2 flex items-center justify-between gap-2 cursor-pointer">
-            <div>
-              <div class="text-[11px]">Solo rutas confiables</div>
-              <div class="text-[10px] text-muted">Oculta trampas y datos viejos</div>
-            </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <label class="neo-well rounded-xl px-3 py-1.5 flex items-center gap-2 cursor-pointer">
             <input id="arbReliableOnly" type="checkbox" class="accent-[#c9a66b]" />
+            <span class="text-[11px]">Solo rutas confiables</span>
+            <span class="text-[10px] text-muted hidden sm:inline">· sin trampas</span>
           </label>
-          <label class="neo-well rounded-xl px-3 py-2 flex items-center justify-between gap-2 cursor-pointer">
-            <div>
-              <div class="text-[11px]">Escaneo profundo</div>
-              <div class="text-[10px] text-muted">Catálogo T4–T8 amplio (~3s)</div>
-            </div>
+          <label class="neo-well rounded-xl px-3 py-1.5 flex items-center gap-2 cursor-pointer">
             <input id="arbDeepScan" type="checkbox" class="accent-[#c9a66b]" />
+            <span class="text-[11px]">Escaneo profundo</span>
+            <span class="text-[10px] text-muted hidden sm:inline">· T4–T8 amplio</span>
           </label>
-          <label class="neo-well rounded-xl px-3 py-2 flex items-center justify-between gap-2 cursor-pointer">
-            <div>
-              <div class="text-[11px]">Incluir Brecilien</div>
-              <div class="text-[10px] text-muted">Origen vía Nieblas / Caminos</div>
-            </div>
+          <label class="neo-well rounded-xl px-3 py-1.5 flex items-center gap-2 cursor-pointer">
             <input id="arbIncludeBrecilien" type="checkbox" class="accent-[#c9a66b]" />
+            <span class="text-[11px]">Incluir Brecilien</span>
+            <span class="text-[10px] text-muted hidden sm:inline">· Nieblas / Caminos</span>
           </label>
         </div>
 
@@ -468,9 +465,10 @@
               <div class="neo-well rounded-xl p-3 space-y-1.5">
                 <div class="text-[10px] uppercase tracking-wider text-muted">Cómo Vender (<span id="arbPlanSellCity">—</span>)</div>
                 <div class="flex justify-between gap-2"><span id="arbSellTargetLbl" class="text-muted">Venta destino:</span><span id="arbSellTargetVal" class="font-mono font-semibold text-brass">—</span></div>
+                <div id="arbSellAltRow" class="flex justify-between gap-2"><span id="arbSellAltLbl" class="text-muted">Vender ahora (BM):</span><span id="arbSellAltVal" class="font-mono text-steel">—</span></div>
                 <div class="flex justify-between gap-2"><span class="text-muted">Media 7 días:</span><span id="arbHistAvgVal" class="font-mono">—</span></div>
                 <div class="flex justify-between gap-2"><span class="text-muted">Profit a Media 7d:</span><span id="arbHistProfitVal" class="font-mono">—</span></div>
-                <div class="flex justify-between gap-2"><span class="text-muted">Aguanta caída:</span><span id="arbCushionVal" class="font-mono text-sage">—</span></div>
+                <div class="flex justify-between gap-2"><span class="text-muted">Mín. rentable:</span><span id="arbCushionVal" class="font-mono text-sage">—</span></div>
               </div>
             </div>
 
