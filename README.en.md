@@ -34,7 +34,7 @@ A **100% local, responsive, zero-cloud** web dashboard for **Albion Online** to 
 | Module | What problem it solves | How it works |
 | :--- | :--- | :--- |
 | **1. Bilingual Search & 8-Market Inspector** | Look up any item (gear, resources, **food, potions, and artifacts**) without memorizing internal IDs (`T6_2H_AXE_AVALON@2`). | Search by natural name in **English (`EN-US`)** or **Spanish (`ES-ES`)** with one-click **recent searches**, and pick **Tier (`T4`–`T8`)**, **Enchantment (`.0`–`.4`)**, and **Quality (`Q1`–`Q5`)** using tactile buttons. Shows `Sell Min`, `Sell Max`, `Buy Max`, *Spread %*, best-sell comparison including **Black Market**, `Q1–Q5` matrix, and price history. |
-| **2. Arbitrage Scanner & Map v2** | Find verifiable profitable routes (**Royal → Black Market Instant / Sell Order**, **Royal → Caerleon**, or **Royal → Royal**). | Computes unit net profit (`+X s/u`) after real taxes (`4%` Premium / `8%` non-Premium with `0%` setup fee on `bm_instant`; `6.5%` / `10.5%` including `2.5%` setup fee on `bm_order` and royal markets), **7d-Average Profit**, and price-drop cushion (`Aguanta ~X%` / break-even). Strictly matches **same quality (`Q1–Q4`, including Excellent)**, groups profitable qualities per item, adapts **Tiers (`T4–T8`, `.0–.3`)** and caps prudent batch sizes without AODP REST order-book depth (max **5 units** on instant sell and **20 units** on posted orders, ≤25% 7d daily sales), supports **Deep Scan**, flags **price traps (`>1.9x` 7d avg)**, and shows freshness/trust badges. |
+| **2. Arbitrage Scanner & Map v2** | Find verifiable profitable routes (**Royal → Black Market Instant / Sell Order**, **Royal → Caerleon**, or **Royal → Royal**, with optional **Brecilien** origin). | Computes unit net profit (`+X s/u`) after real taxes (`4%` Premium / `8%` non-Premium with `0%` setup fee on `bm_instant`; `6.5%` / `10.5%` including `2.5%` setup fee on `bm_order` and royal markets), **7d-Average Profit**, and price-drop cushion (`Aguanta ~X%` / break-even). Strictly matches **same quality (`Q1–Q4`, including Excellent)**, groups profitable qualities per item, balances **Tiers (`T4–T8`)**, **enchantments (`.0–.3`)**, and **A–Z** sampling alongside diversified multi-category pre-history selection (`320` routes), caps prudent batch sizes without AODP REST order-book depth (max **5 units** on instant sell and **20 units** on posted orders, ≤25% 7d daily sales), supports **Deep Scan** (`2,600` items), **Full Snapshot**, **batch-profit** sorting, **Include Brecilien** toggle, **price traps (`>1.9x` 7d avg)** detection, and freshness/trust badges. |
 | **3. Crafting, Refining & Mounts** | Check live profitability for crafting gear, consumables, refining, or raising mounts. | Extracts **thousands of official recipes** from `ao-bin-dumps` into SQLite with **live automatic recalculation** on any input edit. **Crafting/Refining:** applies `RRR %`, station nutrition fee, `Silver / Focus`, and journal returns. **Mounts:** compares full breeding cycle (**Breed + Saddle** in pasture/kennel + food + offspring return with/without focus) vs. **Saddle only** from a grown animal, showing profit per island day. |
 | **4. Gold Pulse & Watchlist** | Track Silver ↔ Gold exchange trends and monitor target prices. | Queries gold history, stores snapshots in local SQLite, and evaluates user-defined price alerts. |
 | **5. PvP Builds by Group Size** | Inspect winning PvP builds per content type. | Classifies **Gameinfo** kill events into **Solo (`1`)**, **Small Scale (`2–7`)**, **Medium Scale (`8–20`)**, and **ZvZ (`20+`)**. Falls back cleanly to SQLite cache or shows an explicit status banner if the official PvP API is down. |
@@ -205,7 +205,7 @@ Interactive Swagger docs are available at **`http://127.0.0.1:8000/docs`** while
 | `POST` | `/api/catalog/sync` | Forces re-download and bilingual indexing from `ao-bin-dumps`. |
 | `GET` | `/api/search?q={text}&limit=20` | Searches item families across `ES-ES` and `EN-US`. |
 | `GET` | `/api/item/{family_key}` | Params: `tier`, `enchant`, `quality` (`1..5`), `server` (`west`/`europe`/`east`). |
-| `GET` | `/api/arbitrage` | Params: `server`, `premium`, `tier`, `max_age` (`720` = 12h default in UI), `strategy` (`bm_instant`/`bm_order`/`caerleon_sell`/`royal_to_royal`/`all`), `category`, `buy_mode` (`direct`/`buy_order`), `budget`, `min_vol`, `reliable_only`, and `deep_scan`. |
+| `GET` | `/api/arbitrage` | Params: `server`, `premium`, `tier`, `max_age` (`720` = 12h default in UI), `strategy` (`bm_instant`/`bm_order`/`caerleon_sell`/`royal_to_royal`/`all`), `category`, `buy_mode` (`direct`/`buy_order`), `budget`, `min_vol`, `reliable_only`, `deep_scan`, and `include_brecilien`. |
 | `POST` / `GET` | `/api/arbitrage/snapshot` · `/snapshot/status` | Triggers background **Full Catalog Snapshot** (`5,601` T4–T8 gear items) into SQLite cache (`15 min` TTL) and reports live progress. |
 | `GET` / `POST` | `/api/crafting/recipes` · `/search` · `/variants/{family_key}` · `/calculate` | Lists featured recipes, searches thousands of official `items.json` recipes, fetches variants, and computes live margins (`rrr_pct`, `station_fee_per_100`, journals). |
 | `GET` / `POST` | `/api/mounts/recipes` · `/search` · `/calculate` | Lists mount shortcuts, searches any craftable mount, and computes profit (`flow`: `full` or `saddler`, `use_focus`, `qty`). |
@@ -217,13 +217,13 @@ Interactive Swagger docs are available at **`http://127.0.0.1:8000/docs`** while
 
 ## Automated Tests
 
-Tests run deterministically offline using an isolated temporary directory (`ALBION_DATA_DIR`) and HTTP mocks (`12 passed`):
+Tests run deterministically offline using an isolated temporary directory (`ALBION_DATA_DIR`) and HTTP mocks (`14 passed`):
 
 ```bash
 pytest -v
 ```
 
-They cover `UniqueName` parsing, bilingual `ES-ES` + `EN-US` search, tax calculations (including Black Market instant vs `2.5%` sell-order setup fee), bulk SQLite caching, background **Full Snapshot**, dynamic crafting and mount recipe extraction/math, **Arbitrage v2**, watchlist CRUD, FastAPI routes, and Gameinfo outage fallback.
+They cover `UniqueName` parsing, bilingual `ES-ES` + `EN-US` search, tax calculations (including Black Market instant vs `2.5%` sell-order setup fee), bulk SQLite caching, background **Full Snapshot**, balanced `.0–.3` / `A–Z` candidate sampling, multi-category diversity and `include_brecilien` toggle, dynamic crafting and mount recipe extraction/math, **Arbitrage v2**, watchlist CRUD, FastAPI routes, and Gameinfo outage fallback.
 
 ---
 
