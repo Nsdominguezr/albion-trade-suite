@@ -353,13 +353,14 @@
             </select>
             <select id="arbSortMode" class="neo-well rounded-xl px-2.5 py-1.5 text-xs">
               <option value="smart" selected>Orden: Confianza + Retorno</option>
+              <option value="trip_profit">Orden: Mayor ganancia de lote</option>
               <option value="net_profit">Orden: Mayor ganancia/u</option>
               <option value="roi">Orden: Mayor ROI %</option>
             </select>
           </div>
         </div>
 
-        <div class="grid grid-cols-1 md:grid-cols-4 gap-2.5 text-xs items-center">
+        <div class="grid grid-cols-1 md:grid-cols-5 gap-2.5 text-xs items-center">
           <div class="neo-well rounded-xl px-3 py-2 flex items-center justify-between gap-2">
             <div>
               <div class="text-muted text-[11px]">Tu Capital (silver):</div>
@@ -384,9 +385,16 @@
           <label class="neo-well rounded-xl px-3 py-2 flex items-center justify-between gap-2 cursor-pointer">
             <div>
               <div class="text-[11px]">Escaneo profundo</div>
-              <div class="text-[10px] text-muted">Catálogo T4–T8 completo (~3s)</div>
+              <div class="text-[10px] text-muted">Catálogo T4–T8 amplio (~3s)</div>
             </div>
             <input id="arbDeepScan" type="checkbox" class="accent-[#c9a66b]" />
+          </label>
+          <label class="neo-well rounded-xl px-3 py-2 flex items-center justify-between gap-2 cursor-pointer">
+            <div>
+              <div class="text-[11px]">Incluir Brecilien</div>
+              <div class="text-[10px] text-muted">Origen vía Nieblas / Caminos</div>
+            </div>
+            <input id="arbIncludeBrecilien" type="checkbox" class="accent-[#c9a66b]" />
           </label>
         </div>
 

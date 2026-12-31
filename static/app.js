@@ -427,6 +427,7 @@ async function loadArbitrage() {
   const budget = Math.max(50000, Number(document.getElementById("arbBudget").value) || 2000000);
   const reliableOnly = document.getElementById("arbReliableOnly").checked;
   const deepScan = document.getElementById("arbDeepScan")?.checked || false;
+  const includeBrecilien = document.getElementById("arbIncludeBrecilien")?.checked || false;
 
   const params = new URLSearchParams({
     server: state.server,
@@ -439,6 +440,7 @@ async function loadArbitrage() {
     min_vol: minVol,
     reliable_only: reliableOnly,
     deep_scan: deepScan,
+    include_brecilien: includeBrecilien,
   });
   if (state.arbTier !== "all") params.set("tier", state.arbTier);
 
@@ -472,7 +474,9 @@ async function loadArbitrage() {
 function renderArbitrageView() {
   const sortMode = document.getElementById("arbSortMode")?.value || "smart";
   const ops = [...state.arbResults];
-  if (sortMode === "net_profit") {
+  if (sortMode === "trip_profit") {
+    ops.sort((a, b) => (b.trip_profit - a.trip_profit) || (b.net_profit - a.net_profit));
+  } else if (sortMode === "net_profit") {
     ops.sort((a, b) => (b.net_profit - a.net_profit) || (b.trip_profit - a.trip_profit));
   } else if (sortMode === "roi") {
     ops.sort((a, b) => (b.roi_pct - a.roi_pct) || (b.net_profit - a.net_profit));
@@ -1404,7 +1408,7 @@ document.getElementById("arbBuyModeBtn").addEventListener("click", () => {
   state.arbBuyMode = state.arbBuyMode === "direct" ? "buy_order" : "direct";
   loadArbitrage();
 });
-["arbCatFilter", "arbAgeFilter", "arbMinVolFilter", "arbReliableOnly", "arbDeepScan"].forEach((id) => {
+["arbCatFilter", "arbAgeFilter", "arbMinVolFilter", "arbReliableOnly", "arbDeepScan", "arbIncludeBrecilien"].forEach((id) => {
   document.getElementById(id)?.addEventListener("change", loadArbitrage);
 });
 document.getElementById("arbSortMode")?.addEventListener("change", renderArbitrageView);
