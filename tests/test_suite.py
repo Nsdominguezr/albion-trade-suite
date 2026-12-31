@@ -632,7 +632,98 @@ def test_full_catalog_snapshot_and_bulk_cache(isolated_db, monkeypatch: pytest.M
         assert any(r["unique_name"] == "T8_SHOES_PLATE_UNDEAD@1" for r in body["results"])
 
 
+def test_arbitrage_candidate_enchant_and_az_diversity(isolated_db):
+    """Verifica que get_arbitrage_candidates cubra .0-.3 y A-Z sin quedar atrapado en .1 alfabético."""
+    import json
+
+    items_cat = []
+    recipes = []
+    # Poblamos 30 armas T7 por cada encantamiento (A..Z) para forzar recorte y verificar cobertura .0-.3 + A-Z
+    letters = [chr(ord("A") + i) for i in range(26)] + ["ZA", "ZB", "ZC", "ZD"]
+    for ench in (0, 1, 2, 3):
+        for tag in letters:
+            base = f"T7_2H_{tag}_WEAPON"
+            uid = f"{base}@{ench}" if ench > 0 else base
+            items_cat.append((uid, f"2H_{tag}_WEAPON", 7, ench, f"Arma {tag}", f"Weapon {tag}", "Armas y Secundarias", "", ""))
+            recipes.append((uid, f"2H_{tag}_WEAPON", 7, ench, 1, 500, "weapon", 5.0, 100, json.dumps([{"item_id": "T7_METALBAR", "qty": 12, "returnable": True}])))
+    db.upsert_items_bulk(items_cat)
+    db.upsert_recipes_bulk(recipes)
+
+    cands = db.get_arbitrage_candidates(category="weapons", budget=46_100_000, limit=120, deep_scan=False)
+    enchants = {c["enchant"] for c in cands}
+    assert enchants == {0, 1, 2, 3}
+    # Con muestreo A-Z deben aparecer ítems de la segunda mitad del alfabeto (N..Z), no solo A..D
+    assert any(c["unique_name"].startswith("T7_2H_Z") for c in cands)
 
 
+def test_arbitrage_brecilien_toggle_and_slice_diversity(isolated_db, monkeypatch: pytest.MonkeyPatch):
+    """Verifica toggle include_brecilien y que top_slice diversifique categorías sin saturar con 4 calidades."""
+    import json
+    from datetime import datetime, timezone
+    from fastapi.testclient import TestClient
+    from app.main import app
 
+    db.upsert_items_bulk([
+        ("T8_OFF_BOOK", "OFF_BOOK", 8, 0, "Libro de hechizos", "Tome of Spells", "Armas y Secundarias", "", ""),
+    ])
+    db.upsert_recipes_bulk([
+        ("T8_OFF_BOOK", "OFF_BOOK", 8, 0, 1, 400, "book", 1.5, 100, json.dumps([{"item_id": "T8_CLOTH", "qty": 4, "returnable": True}])),
+    ])
+
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    async def fake_prices(_server, _ids, **_kwargs):
+        return [
+            {"item_id": "T8_OFF_BOOK", "city": "Brecilien", "quality": 3, "sell_price_min": 125000, "sell_price_min_date": now_iso, "buy_price_max": 0, "buy_price_max_date": now_iso},
+            {"item_id": "T8_OFF_BOOK", "city": "Lymhurst", "quality": 3, "sell_price_min": 180000, "sell_price_min_date": now_iso, "buy_price_max": 0, "buy_price_max_date": now_iso},
+            {"item_id": "T8_OFF_BOOK", "city": "Black Market", "quality": 3, "sell_price_min": 270000, "sell_price_min_date": now_iso, "buy_price_max": 0, "buy_price_max_date": now_iso},
+        ]
+
+    async def fake_hist(*_args, **_kwargs):
+        return [
+            {"item_id": "T8_OFF_BOOK", "quality": 3, "location": "Black Market", "data": [{"item_count": 210, "avg_price": 240000, "timestamp": now_iso}]},
+        ]
+
+    async def noop_catalog(force: bool = False):
+        return {"status": "cached", "count": db.count_catalog_items()}
+
+    monkeypatch.setattr(clients, "fetch_aodp_prices", fake_prices)
+    monkeypatch.setattr(clients, "fetch_aodp_history_batch", fake_hist)
+    monkeypatch.setattr(clients, "ensure_catalog_loaded", noop_catalog)
+
+    with TestClient(app) as client:
+        r_safe = client.get("/api/arbitrage", params={"strategy": "bm_order", "include_brecilien": False}).json()
+        assert r_safe["results"][0]["buy_city"] == "Lymhurst"
+
+        r_brec = client.get("/api/arbitrage", params={"strategy": "bm_order", "include_brecilien": True}).json()
+        assert r_brec["results"][0]["buy_city"] == "Brecilien"
+        assert r_brec["results"][0]["buy_price"] == 125000
+
+    # Verifica cuota de diversidad de _select_diverse_arbitrage_slice
+    fake_ops = []
+    for i in range(120):
+        for q in (1, 2, 3, 4):
+            fake_ops.append({
+                "unique_name": f"T7_BAG_{i}",
+                "quality": q,
+                "buy_city": "Thetford",
+                "sell_city": "Black Market",
+                "category": "Bolsas y Capas",
+                "buy_price": 50000,
+                "net_profit": 100000 - i * 100 + q * 10,
+                "roi_pct": 150.0,
+            })
+    fake_ops.append({
+        "unique_name": "T8_2H_NATURESTAFF",
+        "quality": 2,
+        "buy_city": "Thetford",
+        "sell_city": "Black Market",
+        "category": "Armas y Secundarias",
+        "buy_price": 480000,
+        "net_profit": 95000,
+        "roi_pct": 19.8,
+    })
+    sliced = services._select_diverse_arbitrage_slice(fake_ops, budget=46_100_000, category="all", max_routes=200)
+    assert any(o["unique_name"] == "T8_2H_NATURESTAFF" for o in sliced)
+    assert len({o["unique_name"] for o in sliced}) >= 90
 
