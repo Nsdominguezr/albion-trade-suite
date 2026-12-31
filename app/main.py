@@ -199,6 +199,7 @@ async def get_arbitrage(
     min_vol: float = Query(0.0, ge=0.0, le=10000.0),
     reliable_only: bool = False,
     deep_scan: bool = False,
+    include_brecilien: bool = False,
 ):
     """Escanea rutas rentables con liquidez 7d, detección de anomalías y cálculo de lote."""
     try:
@@ -215,6 +216,7 @@ async def get_arbitrage(
             min_daily_vol=min_vol,
             reliable_only=reliable_only,
             deep_scan=deep_scan,
+            include_brecilien=include_brecilien,
         )
         snapshot = services.get_arbitrage_snapshot_status(server)
         return {

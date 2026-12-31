@@ -507,6 +507,71 @@ async def start_arbitrage_snapshot(server: str = "west") -> dict[str, Any]:
     return get_arbitrage_snapshot_status(srv)
 
 
+def _select_diverse_arbitrage_slice(
+    affordable_ops: list[dict[str, Any]],
+    budget: int,
+    category: str,
+    max_routes: int = 320,
+) -> list[dict[str, Any]]:
+    """Selecciona un lote amplio y diverso (por lote, unidad, ROI y categoría) sin desperdiciar cupos en calidades repetidas."""
+    batch_cap = 50 if budget >= 10_000_000 else (30 if budget >= 4_000_000 else 20)
+    by_unit = sorted(
+        affordable_ops,
+        key=lambda o: (1 if o["quality"] == 4 else 0, -o["net_profit"]),
+    )
+    by_batch = sorted(
+        affordable_ops,
+        key=lambda o: (
+            1 if o["quality"] == 4 else 0,
+            -(min(max(1, budget // max(1, o["buy_price"])), batch_cap) * o["net_profit"]),
+        ),
+    )
+    by_roi = sorted(
+        affordable_ops,
+        key=lambda o: (1 if o["quality"] == 4 else 0, -o["roi_pct"], -o["net_profit"]),
+    )
+
+    streams: list[tuple[list[dict[str, Any]], int]] = []
+    if category == "all":
+        for cat_name in ("Armas y Secundarias", "Armaduras", "Bolsas y Capas"):
+            streams.append(([o for o in by_batch if o["category"] == cat_name], 45))
+            streams.append(([o for o in by_unit if o["category"] == cat_name], 30))
+    streams.extend([(by_batch, 120), (by_unit, 90), (by_roi, 70)])
+
+    selected: list[dict[str, Any]] = []
+    seen_routes: set[tuple[str, int, str, str]] = set()
+    group_counts: dict[tuple[str, str, str], int] = {}
+
+    def _take_from(lst: list[dict[str, Any]], quota: int, max_per_group: int) -> None:
+        added = 0
+        for o in lst:
+            if len(selected) >= max_routes or added >= quota:
+                break
+            rk = (o["unique_name"], o["quality"], o["buy_city"], o["sell_city"])
+            gk = (o["unique_name"], o["buy_city"], o["sell_city"])
+            if rk in seen_routes or group_counts.get(gk, 0) >= max_per_group:
+                continue
+            seen_routes.add(rk)
+            group_counts[gk] = group_counts.get(gk, 0) + 1
+            selected.append(o)
+            added += 1
+
+    # Pasada 1: 1 calidad por ruta (ítem, origen, destino) para maximizar ítems únicos
+    for lst, quota in streams:
+        _take_from(lst, quota, max_per_group=1)
+        if len(selected) >= max_routes:
+            return selected
+
+    # Pasada 2 y 3: si sobra cupo, añadir segundas y restantes calidades rentables
+    for cap in (2, 4):
+        for lst, _quota in ((by_batch, max_routes), (by_unit, max_routes)):
+            _take_from(lst, max_routes, max_per_group=cap)
+            if len(selected) >= max_routes:
+                return selected
+
+    return selected
+
+
 async def scan_arbitrage(
     server: str = "west",
     premium: bool = True,
@@ -520,6 +585,7 @@ async def scan_arbitrage(
     min_daily_vol: float = 0.0,
     reliable_only: bool = False,
     deep_scan: bool = False,
+    include_brecilien: bool = False,
 ) -> list[dict[str, Any]]:
     """Escáner v2 de flipping y Black Market (venta ya y publicar orden) con Q1-Q4 e historial 7d."""
     srv = clients.validate_server(server)
@@ -531,7 +597,7 @@ async def scan_arbitrage(
         db_candidates = db.get_all_gear_candidates(category=category, tier=tier_filter)
         price_ttl = SNAPSHOT_TTL_SECONDS
     else:
-        cand_limit = 2000 if deep_scan else 450
+        cand_limit = 2600 if deep_scan else 450
         db_candidates = db.get_arbitrage_candidates(
             category=category,
             tier=tier_filter,
@@ -594,8 +660,9 @@ async def scan_arbitrage(
         if iid in grouped:
             grouped[iid].append(row)
 
+    safe_hubs = _ROYAL_SAFE_HUBS | {"Brecilien"} if include_brecilien else _ROYAL_SAFE_HUBS
     buy_allowed = (
-        _ROYAL_SAFE_HUBS
+        safe_hubs
         if strategy in {"bm_instant", "bm_order", "caerleon_sell", "royal_to_royal"}
         else set(CITIES)
     )
@@ -604,7 +671,7 @@ async def scan_arbitrage(
     elif strategy == "caerleon_sell":
         sell_allowed = {"Caerleon"}
     elif strategy == "royal_to_royal":
-        sell_allowed = _ROYAL_SAFE_HUBS
+        sell_allowed = safe_hubs
     else:
         sell_allowed = set(CITIES)
 
@@ -776,21 +843,7 @@ async def scan_arbitrage(
     if not affordable_ops:
         return []
 
-    by_unit = sorted(affordable_ops, key=lambda o: o["net_profit"], reverse=True)
-    by_batch = sorted(
-        affordable_ops,
-        key=lambda o: min(max(1, budget // max(1, o["buy_price"])), 20) * o["net_profit"],
-        reverse=True,
-    )
-    top_slice: list[dict[str, Any]] = []
-    seen_routes: set[tuple[str, int, str, str]] = set()
-    for lst in (by_unit[:100], by_batch[:100]):
-        for o in lst:
-            rk = (o["unique_name"], o["quality"], o["buy_city"], o["sell_city"])
-            if rk not in seen_routes:
-                seen_routes.add(rk)
-                top_slice.append(o)
-    top_slice = top_slice[:180]
+    top_slice = _select_diverse_arbitrage_slice(affordable_ops, budget=budget, category=category, max_routes=320)
     top_ids = list(dict.fromkeys([o["unique_name"] for o in top_slice]))
     dest_locs = list(dict.fromkeys([o["sell_city"] for o in top_slice]))
 
