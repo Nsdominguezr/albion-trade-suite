@@ -659,6 +659,19 @@ _ARB_CAT_MAP: dict[str, tuple[str, ...]] = {
 }
 
 
+_ART_MARKERS = ("_AVALON", "_FEY", "_ROYAL", "_HELL", "_MORGANA", "_KEEPER", "_UNDEAD", "_HERETIC")
+
+
+def _stride_sample(rows: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    """Muestrea uniformemente de la A a la Z cuando hay más filas que el límite del slice."""
+    if limit <= 0:
+        return []
+    if len(rows) <= limit:
+        return rows
+    step = len(rows) / limit
+    return [rows[min(len(rows) - 1, int(i * step))] for i in range(limit)]
+
+
 def _query_arb_tier_slice(
     cat_name: str,
     tier: int,
@@ -666,12 +679,8 @@ def _query_arb_tier_slice(
     limit: int,
     balance_artifacts: bool = True,
 ) -> list[dict[str, Any]]:
-    art_expr = (
-        "(r.output_id LIKE '%_AVALON%' OR r.output_id LIKE '%_FEY%' "
-        "OR r.output_id LIKE '%_ROYAL%' OR r.output_id LIKE '%_HELL%' "
-        "OR r.output_id LIKE '%_MORGANA%' OR r.output_id LIKE '%_KEEPER%' "
-        "OR r.output_id LIKE '%_UNDEAD%' OR r.output_id LIKE '%_HERETIC%')"
-    )
+    if limit <= 0:
+        return []
     base_sql = f"""
         SELECT
             r.output_id AS unique_name,
@@ -691,39 +700,28 @@ def _query_arb_tier_slice(
           AND r.output_id NOT LIKE '%CRYSTAL%'
           AND r.output_id NOT LIKE '%INSIGHT%'
           AND r.output_id NOT LIKE '%GATHERER%'
+        ORDER BY r.enchant ASC, r.output_id ASC
     """
     with get_conn() as conn:
-        if not balance_artifacts or limit >= 80:
-            rows = conn.execute(
-                f"{base_sql} ORDER BY r.enchant ASC, r.output_id ASC LIMIT ?",
-                (cat_name, tier, limit),
-            ).fetchall()
-            return [dict(r) for r in rows]
+        all_rows = [dict(r) for r in conn.execute(base_sql, (cat_name, tier)).fetchall()]
 
-        base_lim = max(1, limit // 2)
-        art_lim = max(1, limit - base_lim)
-        base_rows = conn.execute(
-            f"{base_sql} AND NOT {art_expr} ORDER BY r.enchant ASC, r.output_id ASC LIMIT ?",
-            (cat_name, tier, base_lim),
-        ).fetchall()
-        art_rows = conn.execute(
-            f"{base_sql} AND {art_expr} ORDER BY r.enchant ASC, r.output_id ASC LIMIT ?",
-            (cat_name, tier, art_lim),
-        ).fetchall()
-        combined = [dict(r) for r in base_rows] + [dict(r) for r in art_rows]
-        if len(combined) < limit:
-            seen = {r["unique_name"] for r in combined}
-            extra = conn.execute(
-                f"{base_sql} ORDER BY r.enchant ASC, r.output_id ASC LIMIT ?",
-                (cat_name, tier, limit * 2),
-            ).fetchall()
-            for r in extra:
-                if r["output_id" if "output_id" in r.keys() else "unique_name"] not in seen:
-                    combined.append(dict(r))
-                    seen.add(combined[-1]["unique_name"])
-                    if len(combined) >= limit:
-                        break
-        return combined[:limit]
+    if len(all_rows) <= limit:
+        return all_rows
+    if not balance_artifacts or limit >= 80:
+        return _stride_sample(all_rows, limit)
+
+    base_rows = [r for r in all_rows if not any(m in r["unique_name"] for m in _ART_MARKERS)]
+    art_rows = [r for r in all_rows if any(m in r["unique_name"] for m in _ART_MARKERS)]
+
+    base_lim = min(len(base_rows), max(1, limit // 2))
+    art_lim = min(len(art_rows), limit - base_lim)
+    if base_lim + art_lim < limit:
+        if len(base_rows) > base_lim:
+            base_lim = min(len(base_rows), limit - art_lim)
+        elif len(art_rows) > art_lim:
+            art_lim = min(len(art_rows), limit - base_lim)
+
+    return _stride_sample(base_rows, base_lim) + _stride_sample(art_rows, art_lim)
 
 
 def _query_arb_category(
@@ -735,27 +733,33 @@ def _query_arb_category(
 ) -> list[dict[str, Any]]:
     if tier is not None:
         tiers = [tier]
-        ench_groups = [("r.enchant = 0", 0.4), ("r.enchant IN (1, 2, 3)", 0.6)]
+        ench_groups = [("r.enchant = 0", 0.35), ("r.enchant = 1", 0.25), ("r.enchant = 2", 0.25), ("r.enchant = 3", 0.15)]
     elif budget < 800_000:
         tiers = [4, 5]
         ench_groups = [("r.enchant = 0", 0.65), ("r.enchant = 1", 0.35)]
     elif deep_scan:
         tiers = [4, 5, 6, 7, 8]
-        ench_groups = [("r.enchant = 0", 0.35), ("r.enchant IN (1, 2, 3)", 0.65)]
+        ench_groups = [("r.enchant = 0", 0.35), ("r.enchant = 1", 0.25), ("r.enchant = 2", 0.25), ("r.enchant = 3", 0.15)]
     elif budget >= 4_000_000:
         tiers = [5, 6, 7, 8]
-        ench_groups = [("r.enchant IN (1, 2, 3)", 0.6), ("r.enchant = 0", 0.4)]
+        ench_groups = [("r.enchant = 0", 0.35), ("r.enchant = 1", 0.25), ("r.enchant = 2", 0.25), ("r.enchant = 3", 0.15)]
     else:
         tiers = [4, 5, 6, 7, 8]
-        ench_groups = [("r.enchant = 0", 0.4), ("r.enchant IN (1, 2, 3)", 0.6)]
+        ench_groups = [("r.enchant = 0", 0.40), ("r.enchant = 1", 0.25), ("r.enchant = 2", 0.20), ("r.enchant = 3", 0.15)]
 
-    per_tier = max(4, limit // len(tiers))
+    per_tier = max(len(ench_groups) * 2, limit // len(tiers))
     merged: list[dict[str, Any]] = []
     for t in tiers:
-        first_lim = max(2, int(round(per_tier * ench_groups[0][1])))
-        second_lim = max(2, per_tier - first_lim)
-        merged.extend(_query_arb_tier_slice(cat_name, t, ench_groups[0][0], first_lim))
-        merged.extend(_query_arb_tier_slice(cat_name, t, ench_groups[1][0], second_lim))
+        tier_items: list[dict[str, Any]] = []
+        remaining = per_tier
+        for idx, (ench_cond, weight) in enumerate(ench_groups):
+            if idx == len(ench_groups) - 1:
+                bucket_lim = max(1, remaining)
+            else:
+                bucket_lim = max(1, int(round(per_tier * weight)))
+                remaining = max(0, remaining - bucket_lim)
+            tier_items.extend(_query_arb_tier_slice(cat_name, t, ench_cond, bucket_lim))
+        merged.extend(tier_items[:per_tier])
     return merged[:limit]
 
 
@@ -810,7 +814,7 @@ def get_arbitrage_candidates(
     if tier is not None or category == "bags" or (category != "all" and deep_scan):
         return get_all_gear_candidates(category=category, tier=tier)
     cats = _ARB_CAT_MAP.get(category, _ARB_CAT_MAP["all"])
-    eff_limit = max(limit, 2000) if deep_scan else limit
+    eff_limit = max(limit, 2600) if deep_scan else limit
     if len(cats) == 1:
         return _query_arb_category(cats[0], tier, eff_limit, budget=budget, deep_scan=deep_scan)
     per_cat = max(12, eff_limit // len(cats))
